@@ -96,8 +96,11 @@ export class ExecutedFunctionsRecorder {
 
   public markRange(module: ProbedModule, start: number, end: number): void {
     const evaluation = this.evaluations.findLast((other) => other.module === module)
+    if (!evaluation) {
+      return
+    }
     for (const fn of module.functions) {
-      if (evaluation && fn.start >= start && fn.end <= end) {
+      if (fn.start >= start && fn.end <= end) {
         evaluation.marks[fn.slot] = 1
       }
     }
