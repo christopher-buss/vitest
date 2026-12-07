@@ -1,25 +1,50 @@
 import type { ExecutedFunction } from './runner/types'
 import { hash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
 import { decodedMappings, encodedMappings, TraceMap } from '@jridgewell/trace-mapping'
 import { DecodedMap } from '@vitest/utils/source-map'
 import { parse } from 'acorn'
 
 const MARKS = '__vitest_executed_functions__'
 
+interface Code {
+  text: string
+  comments: [start: number, end: number][]
+}
+
 interface DeclaredFunction {
   declaration: string
   start: number
   end: number
   children: DeclaredFunction[]
+  code: Code
   hash?: string
 }
 
+interface FunctionNode {
+  declaration: string
+  node: any
+  parent: any
+  owner: FunctionNode | undefined
+  children: FunctionNode[]
+}
+
+interface ParsedCode extends Code {
+  parsed: boolean
+  functions: FunctionNode[]
+}
+
+interface OriginalSource {
+  declarations: DeclaredFunction[]
+  ownerAt: (position: string) => number | undefined
+  startingAfter: (position: string) => number | undefined
+}
+
 interface ProbedModule {
-  source: string
-  comments: [start: number, end: number][]
   code: string
-  functions: DeclaredFunction[]
-  insertions: [position: number, length: number][]
+  declarations: DeclaredFunction[]
+  map: DecodedMap | undefined
 }
 
 interface Evaluation {
@@ -32,27 +57,29 @@ interface ProbedEvaluation {
   code: string
   argumentName: string
   marks: Uint8Array
-  mapSourceMap: (sourceMap: string) => DecodedMap
+  map: DecodedMap | undefined
 }
 
 export class ExecutedFunctionsRecorder {
-  private modules = new Map<string, ProbedModule>()
+  private modules = new Map<string, Promise<ProbedModule>>()
+  private originals = new Map<string, Promise<OriginalSource | undefined>>()
   private evaluations: Evaluation[] = []
 
-  public probe(code: string, file: string): ProbedEvaluation {
-    let module = this.modules.get(code)
-    if (!module) {
-      module = probeModule(code)
-      this.modules.set(code, module)
+  public async probe(
+    code: string,
+    file: string,
+    sourceMap: string | undefined,
+  ): Promise<ProbedEvaluation> {
+    const key = `${file}\0${sourceMap}\0${code}`
+    let probed = this.modules.get(key)
+    if (!probed) {
+      probed = this.probeModule(code, file, sourceMap)
+      this.modules.set(key, probed)
     }
-    const marks = new Uint8Array(module.functions.length)
+    const module = await probed
+    const marks = new Uint8Array(module.declarations.length)
     this.evaluations.push({ file, module, marks })
-    return {
-      code: module.code,
-      argumentName: MARKS,
-      marks,
-      mapSourceMap: (sourceMap) => shiftSourceMap(sourceMap, file, code, module.insertions),
-    }
+    return { code: module.code, argumentName: MARKS, marks, map: module.map }
   }
 
   public take(): ExecutedFunction[] {
@@ -60,8 +87,8 @@ export class ExecutedFunctionsRecorder {
     for (const { file, module, marks } of this.evaluations) {
       for (let index = marks.indexOf(1); index !== -1; index = marks.indexOf(1, index + 1)) {
         marks[index] = 0
-        const fn = module.functions[index]
-        const hash = (fn.hash ??= hashFunction(module, fn))
+        const fn = module.declarations[index]
+        const hash = (fn.hash ??= hashFunction(fn))
         functions.set(`${file}\0${fn.declaration}\0${hash}`, {
           file,
           declaration: fn.declaration,
@@ -71,37 +98,222 @@ export class ExecutedFunctionsRecorder {
     }
     return [...functions.values()]
   }
+
+  private async probeModule(
+    code: string,
+    file: string,
+    sourceMap: string | undefined,
+  ): Promise<ProbedModule> {
+    const evaluated = parseCode(code)
+    const map = sourceMap ? JSON.parse(sourceMap) : undefined
+    const original = map && evaluated.parsed ? await this.originalSource(map, file) : undefined
+    const slots = original && slotsInOriginal(evaluated, new TraceMap(map), original)
+    const edits: [position: number, text: string][] = [[0, `${mark(0)};`]]
+    evaluated.functions.forEach((fn, index) => {
+      const slot = slots ? slots[index] : index + 1
+      const body = fn.node.body
+      if (body.type === 'BlockStatement') {
+        edits.push([body.start + 1, `${mark(slot)};`])
+      } else {
+        edits.push([body.start, `(${mark(slot)},`])
+        edits.push([body.end, ')'])
+      }
+    })
+    edits.sort((a, b) => a[0] - b[0])
+    let probed = ''
+    let position = 0
+    for (const [at, text] of edits) {
+      probed += code.slice(position, at) + text
+      position = at
+    }
+    probed += code.slice(position)
+    return {
+      code: probed,
+      declarations: slots ? original.declarations : declarationsOf(evaluated),
+      map: map && shiftSourceMap(map, file, code, edits),
+    }
+  }
+
+  private originalSource(map: any, file: string): Promise<OriginalSource | undefined> {
+    if (map.sources?.length !== 1) {
+      return Promise.resolve(undefined)
+    }
+    const sourceFile = resolve(dirname(file), map.sourceRoot ?? '', map.sources[0])
+    let text: string | undefined = map.sourcesContent?.[0] ?? undefined
+    if (text === undefined) {
+      try {
+        text = readFileSync(sourceFile, 'utf8')
+      } catch {
+        return Promise.resolve(undefined)
+      }
+    }
+    const key = `${sourceFile}\0${text}`
+    let original = this.originals.get(key)
+    if (!original) {
+      original = eraseTypes(text, sourceFile).then(originalSourceOf, () => undefined)
+      this.originals.set(key, original)
+    }
+    return original
+  }
 }
 
-function probeModule(source: string): ProbedModule {
-  const moduleScope: DeclaredFunction = {
-    declaration: '',
-    start: 0,
-    end: source.length,
-    children: [],
-  }
-  const functions = [moduleScope]
-  const edits: [position: number, text: string][] = [[0, `${mark(0)};`]]
+async function eraseTypes(text: string, file: string): Promise<{ code: string; map: any }> {
+  const vite: any = await import('vite')
+  const { code, map } = vite.transformWithOxc
+    ? await vite.transformWithOxc(text, file, { sourcemap: true })
+    : await vite.transformWithEsbuild(text, file, { sourcemap: true })
+  return { code, map }
+}
 
+function originalSourceOf(erased: { code: string; map: any }): OriginalSource | undefined {
+  const code = parseCode(erased.code)
+  if (!code.parsed || !erased.map) {
+    return undefined
+  }
+  const owners = new Map<string, number>()
+  const starts = new Map<number, string>()
+  const functions = [undefined, ...code.functions]
+  for (const { offset, position } of mappedPositions(erased.code, new TraceMap(erased.map))) {
+    const owner = functions.indexOf(innermostAt(code.functions, offset))
+    owners.set(position, owners.has(position) && owners.get(position) !== owner ? -1 : owner)
+    if (!starts.has(owner)) {
+      starts.set(owner, position)
+    }
+  }
+  const lines = new Map<string, number[]>()
+  for (const position of owners.keys()) {
+    const [source, line, column] = position.split(':')
+    const columns = lines.get(`${source}:${line}`) ?? []
+    columns.push(Number(column))
+    lines.set(`${source}:${line}`, columns)
+  }
+  for (const columns of lines.values()) {
+    columns.sort((a, b) => a - b)
+  }
+  return {
+    declarations: declarationsOf(code),
+    ownerAt(position) {
+      const owner = owners.get(position)
+      if (owner !== undefined) {
+        return owner === -1 ? undefined : owner
+      }
+    },
+    startingAfter(position) {
+      const [source, line, column] = position.split(':')
+      const next = lines.get(`${source}:${line}`)?.find((other) => other > Number(column))
+      const nextPosition = `${source}:${line}:${next}`
+      const owner = owners.get(nextPosition)
+      return owner !== undefined && owner > 0 && starts.get(owner) === nextPosition
+        ? owner
+        : undefined
+    },
+  }
+}
+
+function slotsInOriginal(
+  evaluated: ParsedCode,
+  map: TraceMap,
+  original: OriginalSource,
+): number[] | undefined {
+  const slots: number[] = evaluated.functions.map(() => -1)
+  const firstPositions = new Map<FunctionNode, string>()
+  for (const { offset, position } of mappedPositions(evaluated.text, map)) {
+    const fn = innermostAt(evaluated.functions, offset)
+    if (!fn) {
+      continue
+    }
+    if (!firstPositions.has(fn)) {
+      firstPositions.set(fn, position)
+    }
+    const index = evaluated.functions.indexOf(fn)
+    const owner = original.ownerAt(position)
+    if (slots[index] === -1 && owner !== undefined) {
+      slots[index] = owner
+    }
+  }
+  for (const [index, fn] of evaluated.functions.entries()) {
+    if (slots[index] !== -1) {
+      continue
+    }
+    const first = firstPositions.get(fn)
+    if (first === undefined) {
+      slots[index] = fn.owner ? slots[evaluated.functions.indexOf(fn.owner)] : 0
+      continue
+    }
+    const owner = original.startingAfter(first)
+    if (owner === undefined) {
+      return undefined
+    }
+    slots[index] = owner
+  }
+  return slots
+}
+
+function innermostAt(functions: FunctionNode[], offset: number): FunctionNode | undefined {
+  let innermost: FunctionNode | undefined
+  for (const fn of functions) {
+    if (fn.node.start <= offset && offset < fn.node.end) {
+      innermost = fn
+    }
+  }
+  return innermost
+}
+
+function mappedPositions(code: string, map: TraceMap): { offset: number; position: string }[] {
+  const lineStarts = lineStartsOf(code)
+  return decodedMappings(map).flatMap((segments, line) =>
+    segments
+      .filter((segment) => segment.length >= 4)
+      .map((segment) => ({
+        offset: lineStarts[line] + segment[0],
+        position: `${segment[1]}:${segment[2]}:${segment[3]}`,
+      })),
+  )
+}
+
+function lineStartsOf(code: string): number[] {
+  const starts = [0]
+  for (let index = code.indexOf('\n'); index !== -1; index = code.indexOf('\n', index + 1)) {
+    starts.push(index + 1)
+  }
+  return starts
+}
+
+function lineAt(lineStarts: number[], offset: number): number {
+  let low = 0
+  let high = lineStarts.length - 1
+  while (low < high) {
+    const middle = (low + high + 1) >> 1
+    if (lineStarts[middle] <= offset) {
+      low = middle
+    } else {
+      high = middle - 1
+    }
+  }
+  return low
+}
+
+function parseCode(text: string): ParsedCode {
   const comments: [start: number, end: number][] = []
+  const functions: FunctionNode[] = []
   let program: any
   try {
-    program = parse(source, {
+    program = parse(text, {
       ecmaVersion: 'latest',
-      sourceType: 'script',
+      sourceType: 'module',
       allowAwaitOutsideFunction: true,
       allowReturnOutsideFunction: true,
       allowHashBang: true,
       onComment: (_block, _text, start, end) => comments.push([start, end]),
     })
   } catch {
-    program = { body: [] }
+    return { text, comments, functions, parsed: false }
   }
 
   interface Scope {
     path: string
     siblings: Map<string, number>
-    owner: DeclaredFunction
+    owner: FunctionNode | undefined
   }
 
   function enter(node: any, parent: any, scope: Scope) {
@@ -118,16 +330,10 @@ function probeModule(source: string): ProbedModule {
     const declaration = `${scope.path ? `${scope.path} > ` : ''}${label}#${ordinal}`
     let owner = scope.owner
     if (!isClass(node)) {
-      const fn: DeclaredFunction = { declaration, start: node.start, end: node.end, children: [] }
-      const index = functions.push(fn) - 1
-      owner.children.push(fn)
+      const fn: FunctionNode = { declaration, node, parent, owner, children: [] }
+      functions.push(fn)
+      owner?.children.push(fn)
       owner = fn
-      if (node.body.type === 'BlockStatement') {
-        edits.push([node.body.start + 1, `${mark(index)};`])
-      } else {
-        edits.push([node.body.start, `(${mark(index)},`])
-        edits.push([node.body.end, ')'])
-      }
     }
     visitChildren(node, { path: declaration, siblings: new Map(), owner })
   }
@@ -147,24 +353,32 @@ function probeModule(source: string): ProbedModule {
     }
   }
 
-  visitChildren(program, { path: '', siblings: new Map(), owner: moduleScope })
+  visitChildren(program, { path: '', siblings: new Map(), owner: undefined })
+  return { text, comments, functions, parsed: true }
+}
 
-  edits.sort((a, b) => a[0] - b[0])
-  let code = ''
-  let position = 0
-  for (const [at, text] of edits) {
-    code += source.slice(position, at) + text
-    position = at
-  }
-  code += source.slice(position)
-
-  return {
-    source,
-    comments,
+function declarationsOf(code: ParsedCode): DeclaredFunction[] {
+  const moduleScope: DeclaredFunction = {
+    declaration: '',
+    start: 0,
+    end: code.text.length,
+    children: [],
     code,
-    functions,
-    insertions: edits.map(([at, text]) => [at, text.length]),
   }
+  const declarations = [moduleScope]
+  for (const fn of code.functions) {
+    const declared: DeclaredFunction = {
+      declaration: fn.declaration,
+      start: fn.node.start,
+      end: fn.node.end,
+      children: [],
+      code,
+    }
+    declarations.push(declared)
+    const owner = fn.owner ? declarations[code.functions.indexOf(fn.owner) + 1] : moduleScope
+    owner.children.push(declared)
+  }
+  return declarations
 }
 
 function mark(index: number) {
@@ -243,51 +457,53 @@ function isExportGetter(node: any, parent: any) {
   )
 }
 
-function hashFunction({ source, comments }: ProbedModule, fn: DeclaredFunction): string {
+function hashFunction({
+  code: { text, comments },
+  start,
+  end,
+  children,
+}: DeclaredFunction): string {
   const replacements: [start: number, end: number, text: string][] = [
-    ...fn.children.map(({ start, end, declaration }): [number, number, string] => [
-      start,
-      end,
-      `\0${declaration}\0`,
+    ...children.map((child): [number, number, string] => [
+      child.start,
+      child.end,
+      `\0${child.declaration}\0`,
     ]),
     ...comments
-      .filter(([start, end]) => start >= fn.start && end <= fn.end)
-      .map(([start, end]): [number, number, string] => [start, end, '']),
+      .filter(([commentStart, commentEnd]) => commentStart >= start && commentEnd <= end)
+      .map(([commentStart, commentEnd]): [number, number, string] => [
+        commentStart,
+        commentEnd,
+        '',
+      ]),
   ].sort((a, b) => a[0] - b[0])
-  let text = ''
-  let position = fn.start
-  for (const [start, end, replacement] of replacements) {
-    if (start >= position) {
-      text += `${source.slice(position, start)}${replacement}`
-      position = end
+  let hashed = ''
+  let position = start
+  for (const [replacedStart, replacedEnd, replacement] of replacements) {
+    if (replacedStart >= position) {
+      hashed += `${text.slice(position, replacedStart)}${replacement}`
+      position = replacedEnd
     }
   }
-  text += source.slice(position, fn.end)
-  return hash('sha1', text, 'hex')
+  hashed += text.slice(position, end)
+  return hash('sha1', hashed, 'hex')
 }
 
 function shiftSourceMap(
-  sourceMap: string,
+  map: any,
   file: string,
   code: string,
-  insertions: [position: number, length: number][],
+  edits: [position: number, text: string][],
 ): DecodedMap {
-  const map = JSON.parse(sourceMap)
   const lines = decodedMappings(new TraceMap(map)).map((line) =>
     line.map((segment) => [...segment]),
   )
+  const lineStarts = lineStartsOf(code)
   const insertedByLine = new Map<number, [column: number, length: number][]>()
-  let line = 0
-  let lineStart = 0
-  for (const [position, length] of insertions) {
-    let next = code.indexOf('\n', lineStart)
-    while (next !== -1 && next < position) {
-      line++
-      lineStart = next + 1
-      next = code.indexOf('\n', lineStart)
-    }
+  for (const [position, text] of edits) {
+    const line = lineAt(lineStarts, position)
     const inserted = insertedByLine.get(line) ?? []
-    inserted.push([position - lineStart, length])
+    inserted.push([position - lineStarts[line], text.length])
     insertedByLine.set(line, inserted)
   }
   for (const [line, inserted] of insertedByLine) {

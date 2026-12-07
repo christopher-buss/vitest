@@ -414,9 +414,11 @@ Vitest instruments every function of every module that it evaluates. A test's re
 Each function is described by its `file`, its `declaration` and a `hash` of its code:
 
 - The declaration lists the enclosing classes and functions and the function itself, from the outermost, such as `class Store#0 > method get#0`. The number counts the earlier siblings with the same kind and name, so two functions with the same code have different declarations. The top-level code of a module has an empty declaration.
-- The hash covers the code of the function after Vite transformed it, without comments. The code of each nested function is replaced by its declaration, so a change inside a nested function changes only the nested function's hash.
+- The hash covers the code of the function without types and comments. The code of each nested function is replaced by its declaration, so a change inside a nested function changes only the nested function's hash.
 
-If Vitest cannot parse a module, the module is recorded as a whole: its top-level entry covers all of its code, and its functions are not recorded separately.
+Declarations and hashes come from the original source of a module: Vitest follows the module's source map to the original file, removes its types with Vite's TypeScript transform, and matches each evaluated function to the original function it was made from. Code that a tool inserted before Vite, such as a code coverage or mutation testing instrumenter, changes neither, as long as the tool provides a source map. Functions that only the tool added are recorded as part of the function around them.
+
+If a module has no source map with one original source, or Vitest cannot match its functions, declarations and hashes come from the code after Vite transformed it. If Vitest cannot parse a module, the module is recorded as a whole: its top-level entry covers all of its code, and its functions are not recorded separately.
 
 A function keeps the hash of the code it was created from. If a module is evaluated again with new code, functions created by the first evaluation still report the old hash.
 

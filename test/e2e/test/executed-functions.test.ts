@@ -1,4 +1,5 @@
 import type { TestUserConfig } from 'vitest/node'
+import MagicString from 'magic-string'
 import { expect, test } from 'vitest'
 import { runInlineTests, ts } from '#test-utils'
 
@@ -226,6 +227,122 @@ test('keeps stack trace locations in recorded modules', async () => {
       `,
     },
     { provide: { location: '4:49' } },
+  )
+
+  expect(result.stderr).toBe('')
+  expect(result.testTree()).toEqual({ 'basic.test.ts': { throws: 'passed' } })
+})
+
+function instrumented(file: string, original: string, header: string, counter: string) {
+  const code = new MagicString(original)
+  code.prepend(header)
+  code.appendLeft(original.indexOf('{') + 1, counter)
+  const map = code.generateMap({ source: file, includeContent: true, hires: true })
+  return `${code.toString()}\n//# sourceMappingURL=${map.toUrl()}`
+}
+
+const SUM = ts`
+  export function sum(a: number, b: number): number {
+    return [a, b].reduce((total, value) => total + value, 0)
+  }
+`
+
+test('keys functions of a source-mapped module by their original source', async () => {
+  const { stderr, records } = await runWithExecutedFunctions({
+    'plain.ts': SUM,
+    'first.ts': instrumented(
+      'first.ts',
+      SUM,
+      `function count(id: string) { return id }\n`,
+      `count('1');`,
+    ),
+    'second.ts': instrumented(
+      'second.ts',
+      SUM,
+      `function count(id: string) { return id }\nfunction unused() {}\n`,
+      `count('7');`,
+    ),
+    'basic.test.ts': ts`
+      import { expect, test } from 'vitest'
+      import { sum as plain } from './plain'
+      import { sum as first } from './first'
+      import { sum as second } from './second'
+
+      test('sums', () => {
+        expect(plain(1, 2) + first(1, 2) + second(1, 2)).toBe(9)
+      })
+    `,
+  })
+
+  expect(stderr).toBe('')
+  const functionsOf = (file: string) =>
+    records.sums
+      .filter((fn) => fn.file === `<root>/${file}`)
+      .map((fn) => `${fn.declaration} ${fn.hash}`)
+      .sort()
+  expect(functionsOf('plain.ts').map((fn) => fn.replace(/ \w+$/, ''))).toEqual([
+    '',
+    'function sum#0',
+    'function sum#0 > arrow #0',
+  ])
+  expect(functionsOf('first.ts')).toEqual(functionsOf('plain.ts'))
+  expect(functionsOf('second.ts')).toEqual(functionsOf('plain.ts'))
+})
+
+test('leaves types out of the hash', async () => {
+  const result = await runWithExecutedFunctions({
+    'dep.ts': ts`export function outer(value: number): number { return value }`,
+    'basic.test.ts': ts`
+      import { writeFileSync } from 'node:fs'
+      import { expect, test } from 'vitest'
+
+      const first = await import('./dep.ts')
+      writeFileSync(
+        new URL('./dep.ts', import.meta.url),
+        'interface Unused {\n  value: string\n}\nexport function outer<T>(value: T | number): T | number {\n  return value\n}',
+      )
+      const second = await import('./dep.ts?second')
+
+      test('calls both', () => {
+        expect(first.outer(1) + second.outer(1)).toBe(2)
+      })
+    `,
+  })
+
+  expect(result.stderr).toBe('')
+  const hashes = (declaration: string) =>
+    result.records['calls both']
+      .filter((fn) => fn.file === '<root>/dep.ts' && fn.declaration === declaration)
+      .map((fn) => fn.hash)
+  expect(hashes('function outer#0')).toHaveLength(1)
+  expect(hashes('')).toHaveLength(1)
+})
+
+test('keeps stack trace locations in source-mapped modules', async () => {
+  const original = ts`
+    export function fail(): Error {
+      return new Error('failed')
+    }
+  `
+  const line = original.split('\n').findIndex((text) => text.includes('new Error'))
+  const result = await runWithExecutedFunctions(
+    {
+      'fail.ts': instrumented(
+        'fail.ts',
+        original,
+        `function count(id: string) { return id }\n\n`,
+        `count('1');`,
+      ),
+      'basic.test.ts': ts`
+        import { expect, inject, test } from 'vitest'
+        import { fail } from './fail'
+
+        test('throws', () => {
+          expect(fail().stack!.split('\n')[1].match(/fail\.ts:(\d+:\d+)/)?.[1]).toBe(inject('location'))
+        })
+      `,
+    },
+    { provide: { location: `${line + 1}:${original.split('\n')[line].indexOf('new Error') + 1}` } },
   )
 
   expect(result.stderr).toBe('')
