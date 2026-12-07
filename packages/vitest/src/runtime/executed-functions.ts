@@ -10,6 +10,7 @@ import {
 import { DecodedMap } from '@vitest/utils/source-map'
 import { parse } from 'acorn'
 import { dirname, resolve } from 'pathe'
+import { getDuplicateIndex } from './runner/seed'
 
 const MARKS = '__vitest_executed_functions_'
 const MARKS_IN_TEXT = new RegExp(`${MARKS}(\\d+)__\\[`)
@@ -132,7 +133,7 @@ export class ExecutedFunctionsRecorder {
     return {
       file: task.file.filepath,
       declaration: `name ${task.id}`,
-      hash: hash('sha1', task.name, 'hex'),
+      hash: hash('sha1', `${getDuplicateIndex(task)} ${task.name}`, 'hex'),
     }
   }
 
@@ -482,7 +483,6 @@ function parseCode(text: string): ParsedCode {
   return { text, comments, functions, metadata, calls, parsed: true }
 }
 
-// the position V8 reports for a call, which is where Vitest locates a test or suite
 function nameArguments(code: ParsedCode, map: TraceMap, file: string): NameArgument[] {
   const lineStarts = lineStartsOf(code.text)
   return code.calls.flatMap((call) => {

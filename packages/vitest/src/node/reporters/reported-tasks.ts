@@ -264,7 +264,7 @@ export class TestCase extends ReportedTaskImplementation {
    *
    * The functions that ran in the test and its hooks, in the callbacks and hooks of its suites,
    * and while its module and setup files were imported. Only available if `experimental.recordExecutedFunctions` is enabled.
-   * The `afterAll` hooks of its suites are included once the module has finished.
+   * The `afterAll` hooks and the names of its suites are included once the module has finished.
    */
   public executedFunctions(): ReadonlyArray<ExecutedFunction> {
     const lists = [this.task.result?.executedFunctions]

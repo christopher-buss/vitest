@@ -204,6 +204,10 @@ export function recordDuplicateIndex(names: Map<string, number>, task: Task): vo
   }
 }
 
+export function getDuplicateIndex(task: Task): number {
+  return duplicateIndexes.get(task) ?? 0
+}
+
 export function createShuffleRandom(suite: Suite, runner: VitestRunner): RandomSource {
   return createRandomSource(deriveSeed(['shuffle', getTaskKey(suite, runner.config.seed)]))
 }
@@ -220,7 +224,7 @@ function getTaskKey(task: Task, seed: string): string {
           task.type,
           getTaskKey(parent, seed),
           task.name,
-          String(duplicateIndexes.get(task) ?? 0),
+          String(getDuplicateIndex(task)),
         ])
       : deriveSeed(['file', seed, task.file.projectName ?? '', task.file.name])
     taskKeys.set(task, key)

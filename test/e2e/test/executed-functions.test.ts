@@ -622,14 +622,38 @@ test('records the name of a test and its suites', async () => {
     records[name].filter((fn) => fn.declaration.startsWith('name ')).map((fn) => fn.hash)
   const sha1 = (text: string) => createHash('sha1').update(text).digest('hex')
   expect(names('suite > reads its name').sort()).toEqual(
-    [sha1('suite'), sha1('reads its name')].sort(),
+    [sha1('0 suite'), sha1('0 reads its name')].sort(),
   )
-  expect(names('suite > other').sort()).toEqual([sha1('suite'), sha1('other')].sort())
+  expect(names('suite > other').sort()).toEqual([sha1('0 suite'), sha1('0 other')].sort())
+})
+
+test('changes the record of a test when a sibling before it takes its name', async () => {
+  const run = (first: string) =>
+    runWithExecutedFunctions({
+      'basic.test.ts': ts`
+        import { describe, test } from 'vitest'
+
+        describe('suite', () => {
+          test('${first}', () => {})
+          test('x', () => {})
+        })
+      `,
+    })
+  const before = await run('y')
+  const after = await run('x')
+
+  expect(before.stderr).toBe('')
+  expect(after.stderr).toBe('')
+  expect(after.identities('suite > x', 'basic.test.ts')).not.toEqual(
+    before.identities('suite > x', 'basic.test.ts'),
+  )
 })
 
 test.for([
   ['a method named test', (rename: string) => `fixture.test('data${rename}')`],
   ['a helper', (rename: string) => `check('from a helper${rename}')`],
+  ['a helper from vi.defineHelper', (rename: string) => `defined('from a helper${rename}')`],
+  ['a helper in a dist folder', (rename: string) => `fromDist('from a helper${rename}')`],
   ['a name that is not a literal', (rename: string) => `test('computed' + '${rename}', () => {})`],
   [
     'a template literal with an expression',
@@ -639,14 +663,24 @@ test.for([
   const run = (rename: string) =>
     runWithExecutedFunctions({
       'helpers.ts': ts`
-        import { test } from 'vitest'
+        import { test, vi } from 'vitest'
         export function check(name: string) {
+          test(name, () => {})
+        }
+        export const defined = vi.defineHelper((name: string) => {
+          test(name, () => {})
+        })
+      `,
+      'packages/helpers/dist/index.ts': ts`
+        import { test } from 'vitest'
+        export function fromDist(name: string) {
           test(name, () => {})
         }
       `,
       'basic.test.ts': ts`
         import { describe, test } from 'vitest'
-        import { check } from './helpers'
+        import { check, defined } from './helpers'
+        import { fromDist } from './packages/helpers/dist/index'
 
         const fixture = { test: (value: string) => value }
 

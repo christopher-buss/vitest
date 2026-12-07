@@ -1864,7 +1864,7 @@ export interface VitestRunner {
    */
   takeExecutedFunctions?: () => ExecutedFunction[] | undefined
   /**
-   * Returns the functions declared by the modules evaluated since the previous call.
+   * Returns the functions declared by the modules evaluated since the previous call, and the names of the tests and suites of the file.
    * @experimental
    */
   takeDeclaredFunctions?: (file: File) => ExecutedFunction[] | undefined
@@ -1872,7 +1872,7 @@ export interface VitestRunner {
    * Called when the test file registers a test or suite with a direct call, with the location of the call.
    * @experimental
    */
-  recordRegistration?: (task: Test | Suite, location: { line: number; column: number }) => void
+  recordRegistration?: (task: Test | Suite, location: Location) => void
   /**
    * Publicly available configuration.
    */
