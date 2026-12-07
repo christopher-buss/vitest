@@ -108,6 +108,15 @@ export class ExecutedFunctionsRecorder {
     const map = sourceMap ? JSON.parse(sourceMap) : undefined
     const original = map && evaluated.parsed ? await this.originalSource(map, file) : undefined
     const slots = original && slotsInOriginal(evaluated, new TraceMap(map), original)
+    const declarations = slots ? [...original.declarations] : declarationsOf(evaluated)
+    if (slots) {
+      const evaluatedDeclarations = declarationsOf(evaluated)
+      slots.forEach((slot, index) => {
+        if (slot === -1) {
+          slots[index] = declarations.push(evaluatedDeclarations[index + 1]) - 1
+        }
+      })
+    }
     const edits: [position: number, text: string][] = [[0, `${mark(0)};`]]
     evaluated.functions.forEach((fn, index) => {
       const slot = slots ? slots[index] : index + 1
@@ -129,7 +138,7 @@ export class ExecutedFunctionsRecorder {
     probed += code.slice(position)
     return {
       code: probed,
-      declarations: slots ? original.declarations : declarationsOf(evaluated),
+      declarations,
       map: map && shiftSourceMap(map, file, code, edits),
     }
   }
@@ -237,7 +246,6 @@ function slotsInOriginal(
     }
     const first = firstPositions.get(fn)
     if (first === undefined) {
-      slots[index] = fn.owner ? slots[evaluated.functions.indexOf(fn.owner)] : 0
       continue
     }
     const owner = original.startingAfter(first)

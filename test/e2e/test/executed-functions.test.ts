@@ -233,11 +233,17 @@ test('keeps stack trace locations in recorded modules', async () => {
   expect(result.testTree()).toEqual({ 'basic.test.ts': { throws: 'passed' } })
 })
 
-function instrumented(file: string, original: string, header: string, counter: string) {
+function instrumented(
+  file: string,
+  original: string,
+  header: string,
+  counter: string,
+  includeContent = true,
+) {
   const code = new MagicString(original)
   code.prepend(header)
   code.appendLeft(original.indexOf('{') + 1, counter)
-  const map = code.generateMap({ source: file, includeContent: true, hires: true })
+  const map = code.generateMap({ source: file, includeContent, hires: true })
   return `${code.toString()}\n//# sourceMappingURL=${map.toUrl()}`
 }
 
@@ -285,8 +291,105 @@ test('keys functions of a source-mapped module by their original source', async 
     'function sum#0',
     'function sum#0 > arrow #0',
   ])
-  expect(functionsOf('first.ts')).toEqual(functionsOf('plain.ts'))
-  expect(functionsOf('second.ts')).toEqual(functionsOf('plain.ts'))
+  expect(functionsOf('first.ts').filter((fn) => !fn.startsWith('function count#0 '))).toEqual(
+    functionsOf('plain.ts'),
+  )
+  expect(functionsOf('second.ts')).toEqual(functionsOf('first.ts'))
+})
+
+test('reads the original source from disk if the source map has no content', async () => {
+  const { stderr, records } = await runWithExecutedFunctions({
+    'plain.ts': SUM,
+    'original/sum.ts': SUM,
+    'instrumented.ts': instrumented(
+      'original/sum.ts',
+      SUM,
+      `function count(id: string) { return id }\n`,
+      `count('1');`,
+      false,
+    ),
+    'basic.test.ts': ts`
+      import { expect, test } from 'vitest'
+      import { sum as plain } from './plain'
+      import { sum as instrumented } from './instrumented'
+
+      test('sums', () => {
+        expect(plain(1, 2) + instrumented(1, 2)).toBe(6)
+      })
+    `,
+  })
+
+  expect(stderr).toBe('')
+  const functionsOf = (file: string) =>
+    records.sums
+      .filter((fn) => fn.file === `<root>/${file}`)
+      .map((fn) => `${fn.declaration} ${fn.hash}`)
+      .sort()
+  expect(
+    functionsOf('instrumented.ts').filter((fn) => !fn.startsWith('function count#0 ')),
+  ).toEqual(functionsOf('plain.ts'))
+})
+
+test('keys functions by the evaluated code if the source map has several sources', async () => {
+  const map = {
+    version: 3,
+    sources: ['first.ts', 'second.ts'],
+    sourcesContent: ['export const one = 1', 'export function sum(a, b) { return a + b }'],
+    mappings: 'AAAA;ACAA',
+    names: [],
+  }
+  const { stderr, declarations } = await runWithExecutedFunctions({
+    'joined.js': `export const one = 1\nexport function sum(a, b) { return a + b }\n//# sourceMappingURL=data:application/json;base64,${Buffer.from(JSON.stringify(map)).toString('base64')}`,
+    'basic.test.ts': ts`
+      import { expect, test } from 'vitest'
+      import { sum } from './joined'
+
+      test('sums', () => {
+        expect(sum(1, 2)).toBe(3)
+      })
+    `,
+  })
+
+  expect(stderr).toBe('')
+  expect(declarations('sums', 'joined.js')).toEqual(['joined.js ', 'joined.js function sum#0'])
+})
+
+test('leaves the resolved import paths out of the hash', async () => {
+  const structure = {
+    'node_modules/dep/package.json': JSON.stringify({
+      name: 'dep',
+      type: 'module',
+      exports: './index.js',
+    }),
+    'node_modules/dep/index.js': `export const dep = () => 1`,
+    'setup.ts': ts`
+      import { dep } from 'dep'
+      export const value = dep()
+    `,
+    'basic.test.ts': ts`
+      import { expect, test } from 'vitest'
+      import { value } from './setup'
+
+      test('imports', () => {
+        expect(value).toBe(1)
+      })
+    `,
+  }
+  const setupHash = async (config: TestUserConfig) => {
+    const { stderr, records } = await runWithExecutedFunctions(structure, {
+      server: { deps: { inline: ['dep'] } },
+      ...config,
+    })
+    expect(stderr).toBe('')
+    return records.imports.find((fn) => fn.file === '<root>/setup.ts' && fn.declaration === '')
+      ?.hash
+  }
+
+  const inlined = await setupHash({})
+  expect(inlined).toBeDefined()
+  expect(
+    await setupHash({ deps: { optimizer: { ssr: { enabled: true, include: ['dep'] } } } }),
+  ).toBe(inlined)
 })
 
 test('leaves types out of the hash', async () => {
