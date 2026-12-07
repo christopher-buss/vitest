@@ -614,15 +614,18 @@ export class TestModule extends SuiteImplementation {
    * @experimental
    *
    * The functions that ran while the module ran: in its tests and their hooks, in the callbacks and hooks of its suites,
-   * and while the module and its setup files were imported. Only available if `experimental.recordExecutedFunctions` is enabled.
+   * and while the module and its setup files were imported. If the worker does not isolate modules (`isolate: false`),
+   * it also has every function the worker ran before, since that code could leave state the module reads.
+   * Only available if `experimental.recordExecutedFunctions` is enabled.
    */
   public executedFunctions(): ReadonlyArray<ExecutedFunction> {
-    return uniqueFunctions(
-      getTasks(this.task).flatMap((task) => [
+    return uniqueFunctions([
+      this.task.result?.workerFunctions,
+      ...getTasks(this.task).flatMap((task) => [
         task.result?.executedFunctions,
         task.type === 'suite' ? task.executedFunctions : undefined,
       ]),
-    )
+    ])
   }
 
   /**

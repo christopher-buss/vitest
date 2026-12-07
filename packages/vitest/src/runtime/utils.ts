@@ -65,4 +65,5 @@ export function resetModules(modules: EvaluatedModules, resetMocks = false): voi
     node.importers.clear()
     node.imports.clear()
   })
+  getSafeWorkerState()?.executedFunctionsRecorder?.resetModules()
 }

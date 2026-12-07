@@ -394,8 +394,9 @@ export class VitestModuleEvaluator implements ModuleEvaluator {
     }
 
     const recorder = this.options.executedFunctionsRecorder
+    let probed: Awaited<ReturnType<ExecutedFunctionsRecorder['probe']>> | undefined
     if (recorder) {
-      const probed = await recorder.probe(
+      probed = await recorder.probe(
         code,
         module.file,
         (module.meta as VitestFetchResult | undefined)?.sourceMap,
@@ -462,6 +463,7 @@ export class VitestModuleEvaluator implements ModuleEvaluator {
       // moduleExecutionInfo needs to use Node filename instead of the normalized one
       // because we rely on this behaviour in coverage-v8, for example
       this.options.moduleExecutionInfo?.set(options.filename, finishModuleExecutionInfo())
+      probed?.loaded(module)
     }
   }
 

@@ -12,6 +12,7 @@ import { onCancel, rpcDone } from './rpc'
 import { EnvironmentTeardownError } from './utils'
 
 const resolvingModules = new Set<string>()
+let executedFunctionsRecorder: ExecutedFunctionsRecorder | undefined
 
 async function execute(
   method: 'run' | 'collect',
@@ -40,8 +41,7 @@ async function execute(
       )
     })
 
-    let executedFunctionsRecorder: ExecutedFunctionsRecorder | undefined
-    if (ctx.config.experimental.recordExecutedFunctions) {
+    if (ctx.config.experimental.recordExecutedFunctions && !executedFunctionsRecorder) {
       const { ExecutedFunctionsRecorder } = await import('./executed-functions')
       executedFunctionsRecorder = new ExecutedFunctionsRecorder()
     }
@@ -74,7 +74,9 @@ async function execute(
         ctx.config.benchmark.enabled && !ctx.config.benchmark.suppressExportGetterWarnings
           ? new GetterTracker()
           : undefined,
-      executedFunctionsRecorder,
+      executedFunctionsRecorder: ctx.config.experimental.recordExecutedFunctions
+        ? executedFunctionsRecorder
+        : undefined,
     } satisfies WorkerGlobalState
 
     const methodName = method === 'collect' ? 'collectTests' : 'runTests'

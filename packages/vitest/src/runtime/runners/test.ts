@@ -50,7 +50,7 @@ export class TestRunner implements VitestTestRunner {
   private realRandomTests = 0
   private restoresFakeRandom = false
   private executedFunctions = new WeakMap<Task, ExecutedFunction[]>()
-  private executedFunctionsTask: Task | undefined
+  private executedFunctionsTasks = new Set<Task>()
 
   public recordRegistration: VitestTestRunner['recordRegistration'] = this.workerState
     .executedFunctionsRecorder
@@ -115,7 +115,10 @@ export class TestRunner implements VitestTestRunner {
     }
 
     if (this.workerState.executedFunctionsRecorder) {
-      this.recordExecutedFunctions('filepath' in suite ? undefined : suite.suite || suite.file)
+      this.recordExecutedFunctions(
+        suite,
+        'filepath' in suite ? undefined : suite.suite || suite.file,
+      )
       suite.result!.executedFunctions =
         'filepath' in suite
           ? this.executedFunctions.get(suite)
@@ -163,7 +166,7 @@ export class TestRunner implements VitestTestRunner {
     }
 
     if (this.workerState.executedFunctionsRecorder) {
-      this.recordExecutedFunctions(test.suite || test.file)
+      this.recordExecutedFunctions(test, test.suite || test.file)
       test.result!.executedFunctions = [
         ...(this.executedFunctions.get(test) ?? []),
         this.workerState.executedFunctionsRecorder.nameOf(test),
@@ -193,7 +196,7 @@ export class TestRunner implements VitestTestRunner {
     }
 
     this.workerState.current = test
-    this.recordExecutedFunctions(test)
+    this.recordExecutedFunctions(test.suite || test.file, test)
   }
 
   async onBeforeRunSuite(suite: Suite): Promise<void> {
@@ -208,7 +211,10 @@ export class TestRunner implements VitestTestRunner {
 
     this.workerState.current = suite
     if (suite.mode === 'run' || suite.mode === 'queued') {
-      this.recordExecutedFunctions(suite)
+      this.recordExecutedFunctions(
+        'filepath' in suite ? undefined : suite.suite || suite.file,
+        suite,
+      )
     }
   }
 
@@ -386,13 +392,26 @@ export class TestRunner implements VitestTestRunner {
     )
   }
 
-  private recordExecutedFunctions(next: Task | undefined): void {
+  getWorkerFunctions(): ExecutedFunction[] | undefined {
+    return this.config.isolate ? undefined : this.workerState.executedFunctionsRecorder?.ran()
+  }
+
+  private recordExecutedFunctions(closed: Task | undefined, opened: Task | undefined): void {
     const functions = this.takeExecutedFunctions()
-    const task = this.executedFunctionsTask
-    if (functions?.length && task) {
-      this.executedFunctions.set(task, [...(this.executedFunctions.get(task) ?? []), ...functions])
+    for (const task of this.executedFunctionsTasks) {
+      if (functions?.length) {
+        this.executedFunctions.set(task, [
+          ...(this.executedFunctions.get(task) ?? []),
+          ...functions,
+        ])
+      }
     }
-    this.executedFunctionsTask = next
+    if (closed) {
+      this.executedFunctionsTasks.delete(closed)
+    }
+    if (opened) {
+      this.executedFunctionsTasks.add(opened)
+    }
   }
 
   trace = <T>(name: string, attributes: Record<string, any> | (() => T), cb?: () => T): T => {

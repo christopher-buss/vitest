@@ -1,5 +1,6 @@
-import type { TestUserConfig } from 'vitest/node'
+import type { PoolRunnerInitializer, TestUserConfig } from 'vitest/node'
 import { createHash } from 'node:crypto'
+import { Worker } from 'node:worker_threads'
 import MagicString from 'magic-string'
 import { expect, test } from 'vitest'
 import { runInlineTests, ts } from '#test-utils'
@@ -1277,4 +1278,330 @@ test('reports the same hashes for the code that registers tests in a module and 
     expect(declared[declaration]).toBe(executed[declaration])
   }
   expect(locations).toEqual([undefined])
+})
+
+test('records every run of a pool worker that is reused across runs', async () => {
+  const runs: string[][] = []
+  let parked: Worker | undefined
+  const reusingPool: PoolRunnerInitializer = {
+    name: 'reusing',
+    createPoolWorker: (options) => {
+      let thread: Worker | undefined
+      return {
+        name: 'reusing',
+        on: (event, callback) => thread!.on(event, callback),
+        off: (event, callback) => thread!.off(event, callback),
+        send: (message) => thread!.postMessage(message),
+        deserialize: (data) => data,
+        async start() {
+          thread =
+            parked ??
+            new Worker(new URL('./runtime.js', `file://${options.project.config.root}/`), options)
+          parked = undefined
+        },
+        async stop() {
+          parked = thread
+          parked?.unref()
+        },
+      }
+    },
+  }
+  const { ctx, fs, stderr } = await runInlineTests(
+    {
+      'runtime.js': `
+        import { parentPort } from 'node:worker_threads'
+        import { init, runBaseTests, setupEnvironment } from 'vitest/worker'
+
+        function listen() {
+          init({
+            post: (response) => parentPort.postMessage(response),
+            on: (callback) => parentPort.on('message', callback),
+            off: (callback) => parentPort.off('message', callback),
+            teardown: () => {
+              parentPort.removeAllListeners('message')
+              listen()
+            },
+            runTests: (state, traces) => runBaseTests('run', state, traces),
+            collectTests: (state, traces) => runBaseTests('collect', state, traces),
+            setup: setupEnvironment,
+          })
+        }
+        listen()
+      `,
+      'helper.ts': ts`export function helper() { return 1 }`,
+      'basic.test.ts': ts`
+        import { expect, test } from 'vitest'
+        import { helper } from './helper'
+        test('calls the helper', () => expect(helper()).toBe(1))
+      `,
+    },
+    {
+      pool: reusingPool,
+      isolate: false,
+      maxWorkers: 1,
+      experimental: { recordExecutedFunctions: true },
+      reporters: [
+        {
+          onTestRunEnd(testModules) {
+            runs.push(
+              testModules.flatMap((testModule) =>
+                testModule
+                  .executedFunctions()
+                  .filter((fn) => fn.file.endsWith('helper.ts'))
+                  .map((fn) => `helper.ts ${fn.declaration}`),
+              ),
+            )
+          },
+        },
+      ],
+    },
+  )
+  await ctx!.runTestSpecifications(ctx!.getModuleSpecifications(fs.resolveFile('basic.test.ts')))
+  await parked?.terminate()
+
+  expect(stderr).toBe('')
+  expect(runs).toEqual([
+    ['helper.ts ', 'helper.ts function helper#0'],
+    ['helper.ts ', 'helper.ts function helper#0'],
+  ])
+})
+
+test('records the loading of a module in each file that imports it in a shared worker', async () => {
+  const testFile = (name: string) => ts`
+    import { expect, test } from 'vitest'
+    import { table } from './table'
+    test('${name}', () => expect(table.size).toBe(2))
+  `
+  const structure = {
+    'build.ts': ts`
+      export function build(keys: string[]) { return new Set(keys) }
+      export function unused() {}
+    `,
+    'table.ts': ts`
+      import { build } from './build'
+      export const table = build(['a', 'b'])
+    `,
+    'a.test.ts': testFile('first'),
+    'b.test.ts': testFile('second'),
+  }
+  const config = { isolate: false, maxWorkers: 1 }
+  const tests = await runWithExecutedFunctions(structure, config)
+  const modules = await runWithModuleFunctions(structure, config)
+
+  expect(tests.stderr).toBe('')
+  const helpers = ['build.ts ', 'build.ts function build#0', 'table.ts ']
+  expect(tests.declarations('first').filter((fn) => !fn.startsWith('a.test.ts'))).toEqual(helpers)
+  expect(tests.declarations('second').filter((fn) => !fn.startsWith('b.test.ts'))).toEqual(helpers)
+  const declared = (module: string) =>
+    modules.declaredByModule[module].filter((fn) => !fn.includes('.test.ts'))
+  const helperDeclarations = [...helpers.slice(0, 2), 'build.ts function unused#0', 'table.ts ']
+  expect(declared('a.test.ts')).toEqual(helperDeclarations)
+  expect(declared('b.test.ts')).toEqual(helperDeclarations)
+})
+
+test('gives a test module what earlier files ran in a worker that does not isolate modules', async () => {
+  const order: string[] = []
+  const executedByModule: Record<string, string[]> = {}
+  const structure = {
+    'cache.ts': ts`
+      let cached: number | undefined
+      export function compute() { return 42 }
+      export function read() { return (cached ??= compute()) }
+    `,
+    'a.test.ts': ts`
+      import { expect, test } from 'vitest'
+      import { read } from './cache'
+      test('first', () => expect(read()).toBe(42))
+    `,
+    'b.test.ts': ts`
+      import { expect, test } from 'vitest'
+      import { read } from './cache'
+      test('second', () => expect(read()).toBe(42))
+    `,
+  }
+  const reporter = {
+    onTestModuleEnd(testModule: any) {
+      order.push(testModule.relativeModuleId)
+      executedByModule[testModule.relativeModuleId] = testModule
+        .executedFunctions()
+        .filter((fn: { file: string }) => fn.file.endsWith('cache.ts'))
+        .map((fn: { declaration: string }) => fn.declaration)
+        .sort()
+    },
+  }
+  const result = await runInlineTests(structure, {
+    isolate: false,
+    maxWorkers: 1,
+    experimental: { recordExecutedFunctions: true },
+    reporters: [reporter],
+  })
+
+  expect(result.stderr).toBe('')
+  expect(executedByModule[order[1]]).toEqual(['', 'function compute#0', 'function read#0'])
+})
+
+test('records the work of tests that run at the same time in each of them', async () => {
+  const result = await runWithExecutedFunctions({
+    'helpers.ts': ts`
+      export function late() { return 1 }
+      export function early() { return 2 }
+    `,
+    'basic.test.ts': ts`
+      import { expect, test } from 'vitest'
+      import { early, late } from './helpers'
+      const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+      test.concurrent('slow', async () => {
+        await sleep(50)
+        expect(late()).toBe(1)
+      })
+
+      test.concurrent('fast', async () => {
+        expect(early()).toBe(2)
+        await sleep(100)
+      })
+    `,
+  })
+
+  expect(result.stderr).toBe('')
+  expect(result.declarations('slow', 'helpers.ts')).toContain('helpers.ts function late#0')
+  expect(result.declarations('fast', 'helpers.ts')).toContain('helpers.ts function late#0')
+})
+
+test('records an async function or generator in the test where it resumes', async () => {
+  const result = await runWithExecutedFunctions({
+    'helpers.ts': ts`
+      let resume = () => {}
+      export function release() { resume() }
+      export async function waiting() {
+        await new Promise<void>((resolve) => { resume = resolve })
+        return 1
+      }
+      await Promise.resolve()
+      export async function* numbers() {
+        yield 1
+        yield 2
+      }
+      export async function total(source: AsyncIterable<number>) {
+        let sum = 0
+        outer: for await (const value of source) if (value > 1) continue outer; else sum += value
+        for await (const value of source) {
+          sum += value
+        }
+        return sum
+      }
+    `,
+    'basic.test.ts': ts`
+      import { expect, test } from 'vitest'
+      import { numbers, release, total, waiting } from './helpers'
+
+      const generator = numbers()
+      let pending: Promise<number>
+      let counting: Promise<number>
+      let feed = () => {}
+
+      async function* slowly() {
+        yield 1
+        await new Promise<void>((resolve) => { feed = resolve })
+        yield 2
+      }
+
+      test('starts', async () => {
+        await generator.next()
+        pending = waiting()
+        counting = total(slowly())
+      })
+
+      test('resumes', async () => {
+        expect((await generator.next()).value).toBe(2)
+        release()
+        expect(await pending).toBe(1)
+        feed()
+        expect(await counting).toBe(1)
+      })
+    `,
+  })
+
+  expect(result.stderr).toBe('')
+  expect(result.declarations('resumes', 'helpers.ts')).toEqual(
+    expect.arrayContaining([
+      'helpers.ts function numbers#0',
+      'helpers.ts function total#0',
+      'helpers.ts function waiting#0',
+    ]),
+  )
+})
+
+test('records a function that a later test file reads with toString in a shared worker', async () => {
+  const testFile = (name: string) => ts`
+    import { expect, test } from 'vitest'
+    import { shout } from './shout'
+    test('${name}', () => expect(shout.toString()).toContain('toUpperCase'))
+  `
+  const result = await runWithExecutedFunctions(
+    {
+      'shout.ts': ts`export function shout(text: string) { return text.toUpperCase() }`,
+      'a.test.ts': testFile('first'),
+      'b.test.ts': testFile('second'),
+    },
+    { isolate: false, maxWorkers: 1 },
+  )
+
+  expect(result.stderr).toBe('')
+  expect(result.declarations('first', 'shout.ts')).toEqual([
+    'shout.ts ',
+    'shout.ts function shout#0',
+  ])
+  expect(result.declarations('second', 'shout.ts')).toEqual([
+    'shout.ts ',
+    'shout.ts function shout#0',
+  ])
+})
+
+test('forgets what earlier test files ran once the modules are reset', async () => {
+  const executedByModule: Record<string, string[]> = {}
+  const result = await runInlineTests(
+    {
+      'helper.ts': ts`export function helper() { return 1 }`,
+      'a.test.ts': ts`
+        import { expect, test } from 'vitest'
+        import { helper } from './helper'
+        test('calls the helper', () => expect(helper()).toBe(1))
+      `,
+      'b.test.ts': ts`
+        import { expect, test, vi } from 'vitest'
+        vi.resetModules()
+        test('resets', () => expect(1).toBe(1))
+      `,
+    },
+    {
+      isolate: false,
+      maxWorkers: 1,
+      sequence: {
+        sequencer: class {
+          async shard(files: any) {
+            return files
+          }
+          async sort(files: any) {
+            return [...files].sort((a: any, b: any) => a.moduleId.localeCompare(b.moduleId))
+          }
+        },
+      },
+      experimental: { recordExecutedFunctions: true },
+      reporters: [
+        {
+          onTestModuleEnd(testModule) {
+            executedByModule[testModule.relativeModuleId] = testModule
+              .executedFunctions()
+              .filter((fn) => fn.file.endsWith('helper.ts'))
+              .map((fn) => fn.declaration)
+          },
+        },
+      ],
+    },
+  )
+
+  expect(result.stderr).toBe('')
+  expect(executedByModule['a.test.ts']).toEqual(['', 'function helper#0'])
+  expect(executedByModule['b.test.ts']).toEqual([])
 })

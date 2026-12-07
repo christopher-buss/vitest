@@ -52,6 +52,13 @@ interface ParsedCode extends Code {
   functions: FunctionNode[]
   metadata: { text: string; owner: FunctionNode | undefined }[]
   calls: any[]
+  resumes: Resume[]
+}
+
+interface Resume {
+  node: any
+  statement: any
+  owner: FunctionNode | undefined
 }
 
 interface OriginalSource {
@@ -77,19 +84,60 @@ interface Evaluation {
   marks: Uint8Array
 }
 
+interface Load {
+  functions: FunctionSet
+  evaluations: Set<Evaluation>
+}
+
 interface ProbedEvaluation {
   code: string
   argumentName: string
   marks: Uint8Array
   map: DecodedMap | undefined
+  loaded: (module: object) => void
+}
+
+class FunctionSet {
+  private slots = new Map<Evaluation, Uint8Array>()
+
+  public add(evaluation: Evaluation, slot: number): void {
+    let slots = this.slots.get(evaluation)
+    if (!slots) {
+      slots = new Uint8Array(evaluation.marks.length)
+      this.slots.set(evaluation, slots)
+    }
+    slots[slot] = 1
+  }
+
+  public addAll(other: FunctionSet): void {
+    for (const [evaluation, slots] of other.slots) {
+      for (let slot = slots.indexOf(1); slot !== -1; slot = slots.indexOf(1, slot + 1)) {
+        this.add(evaluation, slot)
+      }
+    }
+  }
+
+  public functions(registrations: Set<string>): ExecutedFunction[] {
+    const functions = new Map<string, ExecutedFunction>()
+    for (const [{ file, module }, slots] of this.slots) {
+      for (let slot = slots.indexOf(1); slot !== -1; slot = slots.indexOf(1, slot + 1)) {
+        addFunction(functions, file, module.declarations[slot], registrations)
+      }
+    }
+    return [...functions.values()]
+  }
 }
 
 export class ExecutedFunctionsRecorder {
   private modules = new Map<string, Promise<ProbedModule>>()
   private originals = new Map<string, Promise<OriginalSource | undefined>>()
-  private evaluations: Evaluation[] = []
-  private declaredFrom = 0
+  private evaluations = new Map<ProbedModule, Evaluation>()
   private registrations = new Set<string>()
+  private executed = new FunctionSet()
+  private history = new FunctionSet()
+  private declared = new Set<Evaluation>()
+  private loading = new Set<Load>()
+  private loads = new WeakMap<object, Load>()
 
   public recordRegistration(file: string, location: { line: number; column: number }): void {
     this.registrations.add(`${file}:${location.line}:${location.column}`)
@@ -112,13 +160,46 @@ export class ExecutedFunctionsRecorder {
       this.modules.set(key, probed)
     }
     const module = await probed
-    const marks = new Uint8Array(module.declarations.length)
-    this.evaluations.push({ file, module, marks })
-    return { code: module.code, argumentName: marksName(module.id), marks, map: module.map }
+    let evaluation = this.evaluations.get(module)
+    if (!evaluation) {
+      evaluation = { file, module, marks: new Uint8Array(module.declarations.length) }
+      this.evaluations.set(module, evaluation)
+    }
+    this.collect()
+    const load: Load = { functions: new FunctionSet(), evaluations: new Set() }
+    this.loading.add(load)
+    this.declare(evaluation)
+    return {
+      code: module.code,
+      argumentName: marksName(module.id),
+      marks: evaluation.marks,
+      map: module.map,
+      loaded: (node) => {
+        this.collect()
+        this.loading.delete(load)
+        this.loads.set(node, load)
+      },
+    }
+  }
+
+  /**
+   * Adds what the module and its imports ran while they loaded, when the module is imported again.
+   */
+  public imported(node: { evaluated: boolean }): void {
+    const load = this.loads.get(node)
+    if (!load || !node.evaluated) {
+      return
+    }
+    for (const functions of [this.executed, this.history, ...this.functionsOfLoading()]) {
+      functions.addAll(load.functions)
+    }
+    for (const evaluation of load.evaluations) {
+      this.declare(evaluation)
+    }
   }
 
   public markRange(module: ProbedModule, start: number, end: number): void {
-    const evaluation = this.evaluations.findLast((other) => other.module === module)
+    const evaluation = this.evaluations.get(module)
     if (!evaluation) {
       return
     }
@@ -138,25 +219,58 @@ export class ExecutedFunctionsRecorder {
   }
 
   public take(): ExecutedFunction[] {
-    const functions = new Map<string, ExecutedFunction>()
-    for (const { file, module, marks } of this.evaluations) {
-      for (let index = marks.indexOf(1); index !== -1; index = marks.indexOf(1, index + 1)) {
-        marks[index] = 0
-        addFunction(functions, file, module.declarations[index], this.registrations)
-      }
-    }
-    return [...functions.values()]
+    this.collect()
+    const functions = this.executed.functions(this.registrations)
+    this.executed = new FunctionSet()
+    return functions
+  }
+
+  /**
+   * Every function that ran since the modules were last reset.
+   */
+  public ran(): ExecutedFunction[] {
+    this.collect()
+    return this.history.functions(this.registrations)
+  }
+
+  public resetModules(): void {
+    this.collect()
+    this.history = new FunctionSet()
   }
 
   public takeDeclared(): ExecutedFunction[] {
     const functions = new Map<string, ExecutedFunction>()
-    for (const { file, module } of this.evaluations.slice(this.declaredFrom)) {
+    for (const { file, module } of this.declared) {
       for (const fn of module.declarations) {
         addFunction(functions, file, fn, this.registrations)
       }
     }
-    this.declaredFrom = this.evaluations.length
+    this.declared = new Set()
     return [...functions.values()]
+  }
+
+  private collect(): void {
+    const targets = [this.executed, this.history, ...this.functionsOfLoading()]
+    for (const evaluation of this.evaluations.values()) {
+      const marks = evaluation.marks
+      for (let slot = marks.indexOf(1); slot !== -1; slot = marks.indexOf(1, slot + 1)) {
+        marks[slot] = 0
+        for (const functions of targets) {
+          functions.add(evaluation, slot)
+        }
+      }
+    }
+  }
+
+  private functionsOfLoading(): FunctionSet[] {
+    return [...this.loading].map((load) => load.functions)
+  }
+
+  private declare(evaluation: Evaluation): void {
+    this.declared.add(evaluation)
+    for (const load of this.loading) {
+      load.evaluations.add(evaluation)
+    }
   }
 
   private async probeModule(
@@ -189,20 +303,35 @@ export class ExecutedFunctionsRecorder {
       })
     }
     const id = probedModules.length
-    const edits: [position: number, text: string][] = [[0, `${mark(id, 0)};`]]
-    const functions = evaluated.functions.map((fn, index) => {
-      const slot = slots ? slots[index] : index + 1
+    const insertions = new Insertions()
+    insertions.statement(0, `${mark(id, 0)};`)
+    const slotOf = new Map<FunctionNode | undefined, number>([[undefined, 0]])
+    evaluated.functions.forEach((fn, index) => slotOf.set(fn, slots ? slots[index] : index + 1))
+    const functions = evaluated.functions.map((fn) => {
+      const slot = slotOf.get(fn)!
       for (const expression of [...parameterExpressions(fn.node.params), fn.node.body]) {
         if (expression.type === 'BlockStatement') {
-          edits.push([expression.start + 1, `${mark(id, slot)};`])
+          insertions.statement(expression.start + 1, `${mark(id, slot)};`)
         } else {
-          edits.push([expression.start, `(${mark(id, slot)},`])
-          edits.push([expression.end, ')'])
+          insertions.wrap(expression, `(${mark(id, slot)},`, ')')
         }
       }
       return { start: fn.node.start, end: fn.node.end, slot }
     })
-    edits.sort((a, b) => a[0] - b[0])
+    for (const { node, statement, owner } of evaluated.resumes) {
+      const probe = mark(id, slotOf.get(owner)!)
+      if (node.type === 'ForOfStatement') {
+        if (node.body.type === 'BlockStatement') {
+          insertions.statement(node.body.start + 1, `${probe};`)
+        } else {
+          insertions.wrap(node.body, `{${probe};`, '}')
+        }
+        insertions.wrap(statement, '{', `;${probe}}`)
+      } else {
+        insertions.wrap(node, '[', `,${probe}][0]`)
+      }
+    }
+    const edits = insertions.sorted()
     let probed = ''
     let position = 0
     for (const [at, text] of edits) {
@@ -416,6 +545,8 @@ function parseCode(text: string): ParsedCode {
   const functions: FunctionNode[] = []
   const metadata: ParsedCode['metadata'] = []
   const calls: any[] = []
+  const resumes: Resume[] = []
+  const labels = new Map<any, any>()
   let program: any
   try {
     program = parse(text, {
@@ -427,7 +558,7 @@ function parseCode(text: string): ParsedCode {
       onComment: (_block, _text, start, end) => comments.push([start, end]),
     })
   } catch {
-    return { text, comments, functions, metadata, calls, parsed: false }
+    return { text, comments, functions, metadata, calls, resumes, parsed: false }
   }
 
   interface Scope {
@@ -443,6 +574,16 @@ function parseCode(text: string): ParsedCode {
     }
     if (node.type === 'CallExpression') {
       calls.push(node)
+    }
+    if (node.type === 'LabeledStatement') {
+      labels.set(node.body, labels.get(node) ?? node)
+    }
+    if (
+      node.type === 'AwaitExpression' ||
+      node.type === 'YieldExpression' ||
+      (node.type === 'ForOfStatement' && node.await)
+    ) {
+      resumes.push({ node, statement: labels.get(node) ?? node, owner: scope.owner })
     }
     const label = declarationLabel(node, parent)
     if (label === undefined) {
@@ -480,7 +621,7 @@ function parseCode(text: string): ParsedCode {
   }
 
   visitChildren(program, { path: '', siblings: new Map(), owner: undefined })
-  return { text, comments, functions, metadata, calls, parsed: true }
+  return { text, comments, functions, metadata, calls, resumes, parsed: true }
 }
 
 function nameArguments(code: ParsedCode, map: TraceMap, file: string): NameArgument[] {
@@ -535,6 +676,32 @@ function declarationsOf(code: ParsedCode): DeclaredFunction[] {
     owner.children.push(declared)
   }
   return declarations
+}
+
+class Insertions {
+  private list: { position: number; text: string; order: number[] }[] = []
+
+  public statement(position: number, text: string): void {
+    this.list.push({ position, text, order: [1, 0, this.list.length] })
+  }
+
+  public wrap(node: { start: number; end: number }, before: string, after: string): void {
+    const span = node.end - node.start
+    this.list.push({ position: node.start, text: before, order: [2, -span, this.list.length] })
+    this.list.push({ position: node.end, text: after, order: [0, span, -this.list.length] })
+  }
+
+  public sorted(): [position: number, text: string][] {
+    return this.list
+      .sort(
+        (a, b) =>
+          a.position - b.position ||
+          a.order[0] - b.order[0] ||
+          a.order[1] - b.order[1] ||
+          a.order[2] - b.order[2],
+      )
+      .map(({ position, text }) => [position, text])
+  }
 }
 
 function marksName(module: number) {

@@ -409,7 +409,9 @@ Vitest instruments every function of every module that it evaluates. A test's re
 
 - in the test and its `beforeEach`, `afterEach` and `aroundEach` hooks
 - in the callbacks and the `beforeAll`, `afterAll` and `aroundAll` hooks of its suites, but not of other suites
-- while its test file and [setup files](/config/setupfiles) were imported
+- while its test file and [setup files](/config/setupfiles) were imported, including what each module they import ran when it was first evaluated, even if an earlier test file evaluated it in the same worker
+
+Functions are recorded in the window where they run. A test that runs at the same time as another, such as a [concurrent](/api/test#test-concurrent) test, records everything that ran while it was running. An async function or generator that resumes after an `await`, a `yield` or a `for await` step is recorded again where it resumes. Work that a test starts and does not wait for is recorded by the test or hook that is running when it runs: it cannot change the result of a test that already finished.
 
 Each function is described by its `file`, its `declaration` and a `hash` of its code:
 
@@ -427,9 +429,9 @@ If a module has no source map with one original source, or Vitest cannot match i
 A function keeps the hash of the code it was created from. If a module is evaluated again with new code, functions created by the first evaluation still report the old hash.
 
 ::: warning
-Functions are recorded in the order they run. Work that a test starts and does not wait for, and [concurrent](/api/test#test-concurrent) tests, can add functions to the record of another test.
+A test's record does not contain what earlier tests ran. If a test reads a value that an earlier test or test file left in a module, such as a cache, the functions that computed it are only in the record of the test module (see [`testModule.executedFunctions()`](/api/advanced/test-module#executedfunctions)).
 
-If [`isolate`](/config/isolate) is disabled, a module that a previous test file already evaluated is not evaluated again, so its top-level code, and its functions that the next test file reads with `toString()`, are not recorded for that test file, and its functions are not in that test file's `declaredFunctions()`.
+State that code left outside the evaluated modules, such as in globals or externalized modules, is not tracked once the modules are reset.
 
 A test that reads the names of other tests, such as a hook that reads the names of `suite.tasks`, does not record those names.
 

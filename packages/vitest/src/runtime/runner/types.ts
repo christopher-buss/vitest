@@ -252,6 +252,11 @@ export interface TaskResult {
    */
   declaredFunctions?: ExecutedFunction[]
   /**
+   * The functions the worker ran before and while the file was running, if it does not isolate modules.
+   * @internal
+   */
+  workerFunctions?: ExecutedFunction[]
+  /**
    * State of related to this task hooks. Useful during reporting.
    */
   hooks?: Partial<Record<keyof SuiteHooks, TaskState>>
@@ -1868,6 +1873,11 @@ export interface VitestRunner {
    * @experimental
    */
   takeDeclaredFunctions?: (file: File) => ExecutedFunction[] | undefined
+  /**
+   * Returns every function the worker ran since its modules were last reset, if it does not isolate test files.
+   * @experimental
+   */
+  getWorkerFunctions?: () => ExecutedFunction[] | undefined
   /**
    * Called when the test file registers a test or suite with a direct call, with the location of the call.
    * @experimental

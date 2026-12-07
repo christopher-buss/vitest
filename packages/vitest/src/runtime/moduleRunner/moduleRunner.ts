@@ -148,7 +148,9 @@ export class VitestModuleRunner extends viteModuleRunner.ModuleRunner implements
     callstack: string[] = [],
     metadata?: SSRImportMetadata,
   ) {
-    this.vitestOptions.getWorkerState().dependencies?.add(module.id)
+    const state = this.vitestOptions.getWorkerState()
+    state.dependencies?.add(module.id)
+    state.executedFunctionsRecorder?.imported(module)
     return this.mocker.awaitEvaluation(module, () =>
       // @ts-expect-error "cachedRequest" is private
       super.cachedRequest(url, module, callstack, metadata),
