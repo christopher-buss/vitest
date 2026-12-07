@@ -282,7 +282,8 @@ export interface ExecutedFunction {
   /**
    * The function's enclosing classes and functions and the function itself, as `kind name#ordinal`,
    * joined by ` > `. The ordinal counts the siblings with the same kind and name.
-   * The top-level code of a module has an empty declaration.
+   * The top-level code of a module has an empty declaration. The name of a test or suite is recorded
+   * as `name <task id>` with a hash of the name.
    */
   declaration: string
   /** A hash of the function's code without comments. The code of nested functions is replaced by their declarations. */
@@ -1866,7 +1867,12 @@ export interface VitestRunner {
    * Returns the functions declared by the modules evaluated since the previous call.
    * @experimental
    */
-  takeDeclaredFunctions?: () => ExecutedFunction[] | undefined
+  takeDeclaredFunctions?: (file: File) => ExecutedFunction[] | undefined
+  /**
+   * Called when the test file registers a test or suite with a direct call, with the location of the call.
+   * @experimental
+   */
+  recordRegistration?: (task: Test | Suite, location: { line: number; column: number }) => void
   /**
    * Publicly available configuration.
    */

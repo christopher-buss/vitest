@@ -24,7 +24,7 @@ import { createExpect } from '../../integrations/chai/index'
 import { inject } from '../../integrations/inject'
 import { getSnapshotClient } from '../../integrations/snapshot/chai'
 import { setTaskFakeRandom, vi } from '../../integrations/vi'
-import { createFileTask, getNames, getTestName, getTests } from '../../utils/tasks'
+import { createFileTask, getNames, getTasks, getTestName, getTests } from '../../utils/tasks'
 import { createBench, kFinalize } from '../benchmark'
 import { rpc } from '../rpc'
 import { getTestFakes, hasOwnRandomFakes, setTestFakesRestore } from '../runner/fakes'
@@ -51,6 +51,12 @@ export class TestRunner implements VitestTestRunner {
   private restoresFakeRandom = false
   private executedFunctions = new WeakMap<Task, ExecutedFunction[]>()
   private executedFunctionsTask: Task | undefined
+
+  public recordRegistration: VitestTestRunner['recordRegistration'] = this.workerState
+    .executedFunctionsRecorder
+    ? (task, location) =>
+        this.workerState.executedFunctionsRecorder?.recordRegistration(task.file.filepath, location)
+    : undefined
 
   public pool: string = this.workerState.ctx.pool
   /**
@@ -110,7 +116,13 @@ export class TestRunner implements VitestTestRunner {
 
     if (this.workerState.executedFunctionsRecorder) {
       this.recordExecutedFunctions('filepath' in suite ? undefined : suite.suite || suite.file)
-      suite.result!.executedFunctions = this.executedFunctions.get(suite)
+      suite.result!.executedFunctions =
+        'filepath' in suite
+          ? this.executedFunctions.get(suite)
+          : [
+              ...(this.executedFunctions.get(suite) ?? []),
+              this.workerState.executedFunctionsRecorder.nameOf(suite),
+            ]
     }
 
     if (suite.mode !== 'skip' && 'filepath' in suite) {
@@ -152,7 +164,10 @@ export class TestRunner implements VitestTestRunner {
 
     if (this.workerState.executedFunctionsRecorder) {
       this.recordExecutedFunctions(test.suite || test.file)
-      test.result!.executedFunctions = this.executedFunctions.get(test)
+      test.result!.executedFunctions = [
+        ...(this.executedFunctions.get(test) ?? []),
+        this.workerState.executedFunctionsRecorder.nameOf(test),
+      ]
     }
 
     this.workerState.current = test.suite || test.file
@@ -359,8 +374,16 @@ export class TestRunner implements VitestTestRunner {
     return this.workerState.executedFunctionsRecorder?.take()
   }
 
-  takeDeclaredFunctions(): ExecutedFunction[] | undefined {
-    return this.workerState.executedFunctionsRecorder?.takeDeclared()
+  takeDeclaredFunctions(file: File): ExecutedFunction[] | undefined {
+    const recorder = this.workerState.executedFunctionsRecorder
+    return (
+      recorder && [
+        ...recorder.takeDeclared(),
+        ...getTasks(file)
+          .filter((task) => task !== file)
+          .map((task) => recorder.nameOf(task)),
+      ]
+    )
   }
 
   private recordExecutedFunctions(next: Task | undefined): void {

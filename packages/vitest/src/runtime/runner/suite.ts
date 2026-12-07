@@ -38,7 +38,7 @@ import { getHooks, setFn, setHooks, setTestFixture } from './map'
 import { recordDuplicateIndex, resolveTestSeeds } from './seed'
 import { getCurrentTest } from './test-state'
 import { createChainable, getChainableContext } from './utils/chain'
-import { findTestFileStackTrace } from './utils/collect'
+import { findRegistrationStackTrace, findTestFileStackTrace } from './utils/collect'
 import { createNoTagsError, validateTags } from './utils/tags'
 
 /**
@@ -300,6 +300,15 @@ function parseArguments<T extends (...args: any[]) => any>(
   }
 }
 
+function recordRegistration(task: Test | Suite, error: Error) {
+  if (runner.recordRegistration) {
+    const stack = findRegistrationStackTrace(currentTestFilepath, error)
+    if (stack) {
+      runner.recordRegistration(task, { line: stack.line, column: stack.column })
+    }
+  }
+}
+
 // implementations
 function createSuiteCollector(
   name: string,
@@ -444,6 +453,8 @@ function createSuiteCollector(
       }
     }
 
+    recordRegistration(task, stackTraceError)
+
     tasks.push(task)
     return task
   }
@@ -517,18 +528,25 @@ function createSuiteCollector(
       tags: unique([...(parentTask?.tags || []), ...suiteTags]),
     }
 
-    if (runner && includeLocation && runner.config.includeTaskLocation) {
+    if (
+      runner &&
+      includeLocation &&
+      (runner.config.includeTaskLocation || runner.recordRegistration)
+    ) {
       const limit = Error.stackTraceLimit
       Error.stackTraceLimit = 15
       const error = new Error('stacktrace')
       Error.stackTraceLimit = limit
-      const stack = findTestFileStackTrace(currentTestFilepath, error)
-      if (stack) {
-        suite.location = {
-          line: stack.line,
-          column: stack.column,
+      if (runner.config.includeTaskLocation) {
+        const stack = findTestFileStackTrace(currentTestFilepath, error)
+        if (stack) {
+          suite.location = {
+            line: stack.line,
+            column: stack.column,
+          }
         }
       }
+      recordRegistration(suite, error)
     }
 
     setHooks(suite, createSuiteHooks())

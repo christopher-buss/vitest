@@ -1,7 +1,12 @@
-import type { ExecutedFunction } from './runner/types'
+import type { ExecutedFunction, Task } from './runner/types'
 import { hash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
-import { decodedMappings, encodedMappings, TraceMap } from '@jridgewell/trace-mapping'
+import {
+  decodedMappings,
+  encodedMappings,
+  originalPositionFor,
+  TraceMap,
+} from '@jridgewell/trace-mapping'
 import { DecodedMap } from '@vitest/utils/source-map'
 import { parse } from 'acorn'
 import { dirname, resolve } from 'pathe'
@@ -15,6 +20,13 @@ const recorderOfRealm = new WeakMap<object, ExecutedFunctionsRecorder>()
 interface Code {
   text: string
   comments: [start: number, end: number][]
+  names?: NameArgument[]
+}
+
+interface NameArgument {
+  call: string
+  start: number
+  end: number
 }
 
 interface DeclaredFunction {
@@ -25,7 +37,7 @@ interface DeclaredFunction {
   children: DeclaredFunction[]
   code: Code
   metadata?: string[]
-  hash?: string
+  hashes?: Map<string, string>
 }
 
 interface FunctionNode {
@@ -38,6 +50,7 @@ interface ParsedCode extends Code {
   parsed: boolean
   functions: FunctionNode[]
   metadata: { text: string; owner: FunctionNode | undefined }[]
+  calls: any[]
 }
 
 interface OriginalSource {
@@ -75,6 +88,11 @@ export class ExecutedFunctionsRecorder {
   private originals = new Map<string, Promise<OriginalSource | undefined>>()
   private evaluations: Evaluation[] = []
   private declaredFrom = 0
+  private registrations = new Set<string>()
+
+  public recordRegistration(file: string, location: { line: number; column: number }): void {
+    this.registrations.add(`${file}:${location.line}:${location.column}`)
+  }
 
   public async probe(
     code: string,
@@ -110,12 +128,20 @@ export class ExecutedFunctionsRecorder {
     }
   }
 
+  public nameOf(task: Task): ExecutedFunction {
+    return {
+      file: task.file.filepath,
+      declaration: `name ${task.id}`,
+      hash: hash('sha1', task.name, 'hex'),
+    }
+  }
+
   public take(): ExecutedFunction[] {
     const functions = new Map<string, ExecutedFunction>()
     for (const { file, module, marks } of this.evaluations) {
       for (let index = marks.indexOf(1); index !== -1; index = marks.indexOf(1, index + 1)) {
         marks[index] = 0
-        addFunction(functions, file, module.declarations[index])
+        addFunction(functions, file, module.declarations[index], this.registrations)
       }
     }
     return [...functions.values()]
@@ -125,7 +151,7 @@ export class ExecutedFunctionsRecorder {
     const functions = new Map<string, ExecutedFunction>()
     for (const { file, module } of this.evaluations.slice(this.declaredFrom)) {
       for (const fn of module.declarations) {
-        addFunction(functions, file, fn)
+        addFunction(functions, file, fn, this.registrations)
       }
     }
     this.declaredFrom = this.evaluations.length
@@ -150,7 +176,7 @@ export class ExecutedFunctionsRecorder {
           declarations[slot] = {
             ...declared,
             metadata: [...(declared.metadata ?? []), text],
-            hash: undefined,
+            hashes: undefined,
           }
         }
       }
@@ -212,7 +238,10 @@ export class ExecutedFunctionsRecorder {
     const key = `${sourceFile}\0${text}`
     let original = this.originals.get(key)
     if (!original) {
-      original = eraseTypes(text, sourceFile).then(originalSourceOf, () => undefined)
+      original = eraseTypes(text, sourceFile).then(
+        (erased) => originalSourceOf(erased, sourceFile),
+        () => undefined,
+      )
       this.originals.set(key, original)
     }
     return original
@@ -227,11 +256,15 @@ async function eraseTypes(text: string, file: string): Promise<{ code: string; m
   return { code, map }
 }
 
-function originalSourceOf(erased: { code: string; map: any }): OriginalSource | undefined {
+function originalSourceOf(
+  erased: { code: string; map: any },
+  file: string,
+): OriginalSource | undefined {
   const code = parseCode(erased.code)
   if (!code.parsed || !erased.map) {
     return undefined
   }
+  code.names = nameArguments(code, new TraceMap(erased.map), file)
   const owners = new Map<string, number>()
   const starts = new Map<number, string>()
   const functions = [undefined, ...code.functions]
@@ -381,6 +414,7 @@ function parseCode(text: string): ParsedCode {
   const comments: [start: number, end: number][] = []
   const functions: FunctionNode[] = []
   const metadata: ParsedCode['metadata'] = []
+  const calls: any[] = []
   let program: any
   try {
     program = parse(text, {
@@ -392,7 +426,7 @@ function parseCode(text: string): ParsedCode {
       onComment: (_block, _text, start, end) => comments.push([start, end]),
     })
   } catch {
-    return { text, comments, functions, metadata, parsed: false }
+    return { text, comments, functions, metadata, calls, parsed: false }
   }
 
   interface Scope {
@@ -405,6 +439,9 @@ function parseCode(text: string): ParsedCode {
     if (isDecoratorMetadata(node)) {
       const value = node.arguments[1]
       metadata.push({ text: text.slice(value.start, value.end), owner: scope.owner })
+    }
+    if (node.type === 'CallExpression') {
+      calls.push(node)
     }
     const label = declarationLabel(node, parent)
     if (label === undefined) {
@@ -442,7 +479,36 @@ function parseCode(text: string): ParsedCode {
   }
 
   visitChildren(program, { path: '', siblings: new Map(), owner: undefined })
-  return { text, comments, functions, metadata, parsed: true }
+  return { text, comments, functions, metadata, calls, parsed: true }
+}
+
+// the position V8 reports for a call, which is where Vitest locates a test or suite
+function nameArguments(code: ParsedCode, map: TraceMap, file: string): NameArgument[] {
+  const lineStarts = lineStartsOf(code.text)
+  return code.calls.flatMap((call) => {
+    const name = call.arguments[0]
+    if (
+      !(name?.type === 'Literal' && typeof name.value === 'string') &&
+      !(name?.type === 'TemplateLiteral' && name.expressions.length === 0)
+    ) {
+      return []
+    }
+    const callee = call.callee
+    const offset =
+      callee.type === 'Identifier'
+        ? callee.start
+        : callee.type === 'MemberExpression' && !callee.computed
+          ? callee.property.start
+          : code.text.indexOf('(', callee.end)
+    const line = lineAt(lineStarts, offset)
+    const original = originalPositionFor(map, { line: line + 1, column: offset - lineStarts[line] })
+    if (original.line == null) {
+      return []
+    }
+    return [
+      { call: `${file}:${original.line}:${original.column + 1}`, start: name.start, end: name.end },
+    ]
+  })
 }
 
 function declarationsOf(code: ParsedCode): DeclaredFunction[] {
@@ -630,14 +696,29 @@ function isExportGetter(node: any, parent: any) {
   )
 }
 
-function addFunction(functions: Map<string, ExecutedFunction>, file: string, fn: DeclaredFunction) {
-  const hash = (fn.hash ??= hashFunction(fn))
+function addFunction(
+  functions: Map<string, ExecutedFunction>,
+  file: string,
+  fn: DeclaredFunction,
+  registrations: Set<string>,
+) {
+  const names = (fn.code.names ?? []).filter(
+    (name) => name.start >= fn.start && name.end <= fn.end && registrations.has(name.call),
+  )
+  const key = names.map((name) => name.start).join()
+  fn.hashes ??= new Map()
+  let hash = fn.hashes.get(key)
+  if (hash === undefined) {
+    hash = hashFunction(fn, names)
+    fn.hashes.set(key, hash)
+  }
   functions.set(`${file}\0${fn.declaration}\0${hash}`, { file, declaration: fn.declaration, hash })
 }
 
-function hashFunction(fn: DeclaredFunction): string {
+function hashFunction(fn: DeclaredFunction, names: NameArgument[]): string {
   const { text: source, comments } = fn.code
   const replacements: [start: number, end: number, text: string][] = [
+    ...names.map(({ start, end }): [number, number, string] => [start, end, '']),
     ...fn.children.map(({ bodyStart, end, declaration }): [number, number, string] => [
       bodyStart,
       end,

@@ -1095,7 +1095,7 @@ async function runSuite(suite: Suite, runner: VitestRunner): Promise<void> {
 
 function takeDeclaredFunctions(suite: Suite, runner: VitestRunner): void {
   if ('filepath' in suite && runner.takeDeclaredFunctions) {
-    suite.result!.declaredFunctions = runner.takeDeclaredFunctions()
+    suite.result!.declaredFunctions = runner.takeDeclaredFunctions(suite as File)
   }
 }
 

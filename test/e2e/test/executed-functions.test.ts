@@ -1,4 +1,5 @@
 import type { TestUserConfig } from 'vitest/node'
+import { createHash } from 'node:crypto'
 import MagicString from 'magic-string'
 import { expect, test } from 'vitest'
 import { runInlineTests, ts } from '#test-utils'
@@ -68,25 +69,27 @@ test.for(['forks', 'threads', 'vmForks', 'vmThreads'] as const)(
 
     expect(stderr).toBe('')
     expect(declarations('calls a')).toMatchInlineSnapshot(`
-    [
-      "a.ts ",
-      "a.ts function a#0",
-      "b.ts ",
-      "basic.test.ts ",
-      "basic.test.ts arrow #0",
-      "index.ts ",
-    ]
-  `)
+      [
+        "a.ts ",
+        "a.ts function a#0",
+        "b.ts ",
+        "basic.test.ts ",
+        "basic.test.ts arrow #0",
+        "basic.test.ts name -1829016955_0",
+        "index.ts ",
+      ]
+    `)
     expect(declarations('calls b')).toMatchInlineSnapshot(`
-    [
-      "a.ts ",
-      "b.ts ",
-      "b.ts function b#0",
-      "basic.test.ts ",
-      "basic.test.ts arrow #1",
-      "index.ts ",
-    ]
-  `)
+      [
+        "a.ts ",
+        "b.ts ",
+        "b.ts function b#0",
+        "basic.test.ts ",
+        "basic.test.ts arrow #1",
+        "basic.test.ts name -1829016955_1",
+        "index.ts ",
+      ]
+    `)
   },
 )
 
@@ -565,6 +568,104 @@ test('leaves comments out of the hash', async () => {
       .map((fn) => fn.hash)
   expect(hashes('function outer#0')).toHaveLength(1)
   expect(hashes('')).toHaveLength(1)
+})
+
+test('leaves the names of tests and suites out of the hash of the code that registers them', async () => {
+  const run = (rename: string) => {
+    const template = `\`top${rename}\``
+    return runWithExecutedFunctions({
+      'basic.test.ts': ts`
+        import { describe, expect, it, test } from 'vitest'
+
+        describe('suite${rename}', () => {
+          test('first${rename}', () => {
+            expect(1).toBe(1)
+          })
+          test.skip('skipped${rename}', () => {})
+          it.each([1])('each %i${rename}', () => {})
+          test('kept', () => {})
+        })
+        test(${template}, () => {})
+      `,
+    })
+  }
+  const before = await run('')
+  const after = await run(' renamed')
+
+  expect(before.stderr).toBe('')
+  expect(after.stderr).toBe('')
+  const functions = (result: typeof before, name: string) =>
+    result.identities(name, 'basic.test.ts').filter((fn) => !fn.startsWith('name '))
+  expect(functions(after, 'suite renamed > kept')).toEqual(functions(before, 'suite > kept'))
+  expect(functions(after, 'suite renamed > first renamed')).toEqual(
+    functions(before, 'suite > first'),
+  )
+  expect(functions(after, 'top renamed')).toEqual(functions(before, 'top'))
+})
+
+test('records the name of a test and its suites', async () => {
+  const { stderr, records } = await runWithExecutedFunctions({
+    'basic.test.ts': ts`
+      import { describe, expect, test } from 'vitest'
+
+      describe('suite', () => {
+        test('reads its name', ({ task }) => {
+          expect(task.name).toBe('reads its name')
+        })
+        test('other', () => {})
+      })
+    `,
+  })
+
+  expect(stderr).toBe('')
+  const names = (name: string) =>
+    records[name].filter((fn) => fn.declaration.startsWith('name ')).map((fn) => fn.hash)
+  const sha1 = (text: string) => createHash('sha1').update(text).digest('hex')
+  expect(names('suite > reads its name').sort()).toEqual(
+    [sha1('suite'), sha1('reads its name')].sort(),
+  )
+  expect(names('suite > other').sort()).toEqual([sha1('suite'), sha1('other')].sort())
+})
+
+test.for([
+  ['a method named test', (rename: string) => `fixture.test('data${rename}')`],
+  ['a helper', (rename: string) => `check('from a helper${rename}')`],
+  ['a name that is not a literal', (rename: string) => `test('computed' + '${rename}', () => {})`],
+  [
+    'a template literal with an expression',
+    (rename: string) => `test(\`computed \${${rename ? "'a'.slice(0)" : "'a'"}}\`, () => {})`,
+  ],
+] as const)('keeps the argument of %s in the hash', async ([, call]) => {
+  const run = (rename: string) =>
+    runWithExecutedFunctions({
+      'helpers.ts': ts`
+        import { test } from 'vitest'
+        export function check(name: string) {
+          test(name, () => {})
+        }
+      `,
+      'basic.test.ts': ts`
+        import { describe, test } from 'vitest'
+        import { check } from './helpers'
+
+        const fixture = { test: (value: string) => value }
+
+        describe('suite', () => {
+          ${call(rename)}
+          test('kept', () => {})
+        })
+      `,
+    })
+  const before = await run('')
+  const after = await run(' renamed')
+
+  expect(before.stderr).toBe('')
+  expect(after.stderr).toBe('')
+  const hash = (result: typeof before) =>
+    result.records['suite > kept'].find(
+      (fn) => fn.file === '<root>/basic.test.ts' && fn.declaration === 'arrow #0',
+    )?.hash
+  expect(hash(after)).not.toBe(hash(before))
 })
 
 test('records nothing without the option', async () => {
@@ -1075,4 +1176,71 @@ test('keys a module that imports a dependency by its original source', async () 
   expect(
     identities('parses', 'instrumented.ts').filter((fn) => !fn.startsWith('function count#0 ')),
   ).toEqual(identities('parses', 'plain.ts'))
+})
+
+test('lists the name of every test and suite of a test module', async () => {
+  const { stderr, declaredByModule, executed } = await runWithModuleFunctions(
+    {
+      'basic.test.ts': ts`
+        import { describe, test } from 'vitest'
+
+        describe('suite', () => {
+          test('runs', () => {})
+          test.skip('skipped', () => {})
+        })
+      `,
+    },
+    { testNamePattern: 'runs' },
+  )
+
+  expect(stderr).toBe('')
+  const names = (list: string[]) => list.filter((fn) => fn.includes(' name '))
+  expect(names(declaredByModule['basic.test.ts'])).toHaveLength(3)
+  expect(names(executed)).toHaveLength(2)
+})
+
+test('reports the same hashes for the code that registers tests in a module and its tests', async () => {
+  const declared: Record<string, string> = {}
+  const executed: Record<string, string> = {}
+  const locations: unknown[] = []
+  const result = await runInlineTests(
+    {
+      'basic.test.ts': ts`
+        import { describe, test } from 'vitest'
+
+        describe('suite', () => {
+          test('runs', () => {})
+        })
+      `,
+    },
+    {
+      experimental: { recordExecutedFunctions: true },
+      reporters: [
+        {
+          onTestRunEnd(testModules) {
+            for (const testModule of testModules) {
+              for (const fn of testModule.declaredFunctions()) {
+                declared[fn.declaration] = fn.hash
+              }
+              for (const testCase of testModule.children.allTests()) {
+                for (const fn of testCase.executedFunctions()) {
+                  executed[fn.declaration] = fn.hash
+                }
+              }
+              for (const suite of testModule.children.allSuites()) {
+                locations.push(suite.location)
+              }
+            }
+          },
+        },
+      ],
+    },
+  )
+
+  expect(result.stderr).toBe('')
+  expect(Object.keys(executed).length).toBeGreaterThan(0)
+  for (const declaration of Object.keys(executed)) {
+    expect(declared[declaration]).toBe(executed[declaration])
+  }
+  expect(locations).toEqual([undefined])
 })
