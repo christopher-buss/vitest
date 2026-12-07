@@ -46,7 +46,6 @@ interface OriginalSource {
 
 interface ProbedModule {
   id: number
-  file: string
   code: string
   source: string
   edits: [position: number, text: string][]
@@ -163,7 +162,6 @@ export class ExecutedFunctionsRecorder {
     probed += code.slice(position)
     const module: ProbedModule = {
       id,
-      file,
       code: probed,
       source: code,
       edits,
