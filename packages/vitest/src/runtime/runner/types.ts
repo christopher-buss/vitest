@@ -280,7 +280,7 @@ export interface ExecutedFunction {
    * The top-level code of a module has an empty declaration.
    */
   declaration: string
-  /** A hash of the function's code. The code of nested functions is replaced by their declarations. */
+  /** A hash of the function's code without comments. The code of nested functions is replaced by their declarations. */
   hash: string
 }
 

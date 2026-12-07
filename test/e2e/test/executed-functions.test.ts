@@ -314,6 +314,32 @@ test('keeps the hash of a function when only a nested function changes', async (
   expect(new Set(hashes('function outer#0 > arrow #0')).size).toBe(2)
 })
 
+test('leaves comments out of the hash', async () => {
+  const result = await runWithExecutedFunctions({
+    'dep.ts': ts`export function outer() { /* first */ return 1 }`,
+    'basic.test.ts': ts`
+      import { writeFileSync } from 'node:fs'
+      import { expect, test } from 'vitest'
+
+      const first = await import('./dep.ts')
+      writeFileSync(new URL('./dep.ts', import.meta.url), 'export function outer() { /* second */ return 1 }')
+      const second = await import('./dep.ts?second')
+
+      test('calls both', () => {
+        expect(first.outer() + second.outer()).toBe(2)
+      })
+    `,
+  })
+
+  expect(result.stderr).toBe('')
+  const hashes = (declaration: string) =>
+    result.records['calls both']
+      .filter((fn) => fn.file === '<root>/dep.ts' && fn.declaration === declaration)
+      .map((fn) => fn.hash)
+  expect(hashes('function outer#0')).toHaveLength(1)
+  expect(hashes('')).toHaveLength(1)
+})
+
 test('records nothing without the option', async () => {
   const records: unknown[] = []
   const { stderr } = await runInlineTests(

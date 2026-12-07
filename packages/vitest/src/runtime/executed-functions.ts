@@ -16,6 +16,7 @@ interface DeclaredFunction {
 
 interface ProbedModule {
   source: string
+  comments: [start: number, end: number][]
   code: string
   functions: DeclaredFunction[]
   insertions: [position: number, length: number][]
@@ -60,7 +61,7 @@ export class ExecutedFunctionsRecorder {
       for (let index = marks.indexOf(1); index !== -1; index = marks.indexOf(1, index + 1)) {
         marks[index] = 0
         const fn = module.functions[index]
-        const hash = (fn.hash ??= hashFunction(module.source, fn))
+        const hash = (fn.hash ??= hashFunction(module, fn))
         functions.set(`${file}\0${fn.declaration}\0${hash}`, {
           file,
           declaration: fn.declaration,
@@ -82,6 +83,7 @@ function probeModule(source: string): ProbedModule {
   const functions = [moduleScope]
   const edits: [position: number, text: string][] = [[0, `${mark(0)};`]]
 
+  const comments: [start: number, end: number][] = []
   let program: any
   try {
     program = parse(source, {
@@ -90,6 +92,7 @@ function probeModule(source: string): ProbedModule {
       allowAwaitOutsideFunction: true,
       allowReturnOutsideFunction: true,
       allowHashBang: true,
+      onComment: (_block, _text, start, end) => comments.push([start, end]),
     })
   } catch {
     program = { body: [] }
@@ -157,6 +160,7 @@ function probeModule(source: string): ProbedModule {
 
   return {
     source,
+    comments,
     code,
     functions,
     insertions: edits.map(([at, text]) => [at, text.length]),
@@ -239,12 +243,24 @@ function isExportGetter(node: any, parent: any) {
   )
 }
 
-function hashFunction(source: string, fn: DeclaredFunction): string {
+function hashFunction({ source, comments }: ProbedModule, fn: DeclaredFunction): string {
+  const replacements: [start: number, end: number, text: string][] = [
+    ...fn.children.map(({ start, end, declaration }): [number, number, string] => [
+      start,
+      end,
+      `\0${declaration}\0`,
+    ]),
+    ...comments
+      .filter(([start, end]) => start >= fn.start && end <= fn.end)
+      .map(([start, end]): [number, number, string] => [start, end, '']),
+  ].sort((a, b) => a[0] - b[0])
   let text = ''
   let position = fn.start
-  for (const child of fn.children.toSorted((a, b) => a.start - b.start)) {
-    text += `${source.slice(position, child.start)}\0${child.declaration}\0`
-    position = child.end
+  for (const [start, end, replacement] of replacements) {
+    if (start >= position) {
+      text += `${source.slice(position, start)}${replacement}`
+      position = end
+    }
   }
   text += source.slice(position, fn.end)
   return hash('sha1', text, 'hex')

@@ -414,7 +414,7 @@ Vitest instruments every function of every module that it evaluates. A test's re
 Each function is described by its `file`, its `declaration` and a `hash` of its code:
 
 - The declaration lists the enclosing classes and functions and the function itself, from the outermost, such as `class Store#0 > method get#0`. The number counts the earlier siblings with the same kind and name, so two functions with the same code have different declarations. The top-level code of a module has an empty declaration.
-- The hash covers the code of the function after Vite transformed it. The code of each nested function is replaced by its declaration, so a change inside a nested function changes only the nested function's hash.
+- The hash covers the code of the function after Vite transformed it, without comments. The code of each nested function is replaced by its declaration, so a change inside a nested function changes only the nested function's hash.
 
 If Vitest cannot parse a module, the module is recorded as a whole: its top-level entry covers all of its code, and its functions are not recorded separately.
 
