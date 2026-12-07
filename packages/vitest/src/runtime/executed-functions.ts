@@ -1,10 +1,10 @@
 import type { ExecutedFunction } from './runner/types'
 import { hash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
+import { readFile } from 'node:fs/promises'
 import { decodedMappings, encodedMappings, TraceMap } from '@jridgewell/trace-mapping'
 import { DecodedMap } from '@vitest/utils/source-map'
 import { parse } from 'acorn'
+import { dirname, resolve } from 'pathe'
 
 const MARKS = '__vitest_executed_functions__'
 
@@ -149,7 +149,7 @@ export class ExecutedFunctionsRecorder {
     let text: string | undefined = map.sourcesContent?.[0] ?? undefined
     if (text === undefined) {
       try {
-        text = readFileSync(sourceFile, 'utf8')
+        text = await readFile(sourceFile, 'utf8')
       } catch {
         return undefined
       }

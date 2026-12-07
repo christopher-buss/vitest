@@ -393,12 +393,13 @@ export class VitestModuleEvaluator implements ModuleEvaluator {
       argumentsValues.push(...this.compiledFunctionArgumentsValues)
     }
 
-    const probed = await this.options.executedFunctionsRecorder?.probe(
-      code,
-      module.file,
-      (module.meta as VitestFetchResult | undefined)?.sourceMap,
-    )
-    if (probed) {
+    const recorder = this.options.executedFunctionsRecorder
+    if (recorder) {
+      const probed = await recorder.probe(
+        code,
+        module.file,
+        (module.meta as VitestFetchResult | undefined)?.sourceMap,
+      )
       code = probed.code
       argumentsList.push(probed.argumentName)
       argumentsValues.push(probed.marks)

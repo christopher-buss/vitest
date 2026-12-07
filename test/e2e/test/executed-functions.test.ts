@@ -286,11 +286,14 @@ test('keys functions of a source-mapped module by their original source', async 
   })
 
   expect(stderr).toBe('')
-  expect(identities('sums', 'plain.ts').map((fn) => fn.replace(/ \w+$/, ''))).toEqual([
-    '',
-    'function sum#0',
-    'function sum#0 > arrow #0',
-  ])
+  expect(identities('sums', 'plain.ts').map((fn) => fn.replace(/ \w+$/, '')))
+    .toMatchInlineSnapshot(`
+    [
+      "",
+      "function sum#0",
+      "function sum#0 > arrow #0",
+    ]
+  `)
   expect(
     identities('sums', 'first.ts').filter((fn) => !fn.startsWith('function count#0 ')),
   ).toEqual(identities('sums', 'plain.ts'))
@@ -346,7 +349,12 @@ test('keys functions by the evaluated code if the source map has several sources
   })
 
   expect(stderr).toBe('')
-  expect(declarations('sums', 'joined.js')).toEqual(['joined.js ', 'joined.js function sum#0'])
+  expect(declarations('sums', 'joined.js')).toMatchInlineSnapshot(`
+    [
+      "joined.js ",
+      "joined.js function sum#0",
+    ]
+  `)
 })
 
 test('leaves the resolved import paths out of the hash', async () => {
