@@ -247,6 +247,11 @@ export interface TaskResult {
    */
   executedFunctions?: ExecutedFunction[]
   /**
+   * The functions of the modules that were evaluated while the file was running.
+   * @internal
+   */
+  declaredFunctions?: ExecutedFunction[]
+  /**
    * State of related to this task hooks. Useful during reporting.
    */
   hooks?: Partial<Record<keyof SuiteHooks, TaskState>>
@@ -1857,6 +1862,11 @@ export interface VitestRunner {
    * @experimental
    */
   takeExecutedFunctions?: () => ExecutedFunction[] | undefined
+  /**
+   * Returns the functions declared by the modules evaluated since the previous call.
+   * @experimental
+   */
+  takeDeclaredFunctions?: () => ExecutedFunction[] | undefined
   /**
    * Publicly available configuration.
    */

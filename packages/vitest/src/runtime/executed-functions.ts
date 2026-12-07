@@ -71,6 +71,7 @@ export class ExecutedFunctionsRecorder {
   private modules = new Map<string, Promise<ProbedModule>>()
   private originals = new Map<string, Promise<OriginalSource | undefined>>()
   private evaluations: Evaluation[] = []
+  private declaredFrom = 0
 
   public async probe(
     code: string,
@@ -111,15 +112,20 @@ export class ExecutedFunctionsRecorder {
     for (const { file, module, marks } of this.evaluations) {
       for (let index = marks.indexOf(1); index !== -1; index = marks.indexOf(1, index + 1)) {
         marks[index] = 0
-        const fn = module.declarations[index]
-        const hash = (fn.hash ??= hashFunction(fn))
-        functions.set(`${file}\0${fn.declaration}\0${hash}`, {
-          file,
-          declaration: fn.declaration,
-          hash,
-        })
+        addFunction(functions, file, module.declarations[index])
       }
     }
+    return [...functions.values()]
+  }
+
+  public takeDeclared(): ExecutedFunction[] {
+    const functions = new Map<string, ExecutedFunction>()
+    for (const { file, module } of this.evaluations.slice(this.declaredFrom)) {
+      for (const fn of module.declarations) {
+        addFunction(functions, file, fn)
+      }
+    }
+    this.declaredFrom = this.evaluations.length
     return [...functions.values()]
   }
 
@@ -570,6 +576,11 @@ function isExportGetter(node: any, parent: any) {
     parent.callee.type === 'Identifier' &&
     parent.callee.name === '__vite_ssr_exportName__'
   )
+}
+
+function addFunction(functions: Map<string, ExecutedFunction>, file: string, fn: DeclaredFunction) {
+  const hash = (fn.hash ??= hashFunction(fn))
+  functions.set(`${file}\0${fn.declaration}\0${hash}`, { file, declaration: fn.declaration, hash })
 }
 
 function hashFunction(fn: DeclaredFunction): string {

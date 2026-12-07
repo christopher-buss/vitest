@@ -391,7 +391,7 @@ If [`experimental.viteModuleRunner`](#experimental-vitemodulerunner) is disabled
 - **Type:** `boolean`
 - **Default:** `false`
 
-Records the functions that every test runs and returns them from [`testCase.executedFunctions()`](/api/advanced/test-case#executedfunctions). Tools that select or skip tests after a change can compare these functions with the current code, for example, to rerun only the tests that ran a changed function.
+Records the functions that every test runs and returns them from [`testCase.executedFunctions()`](/api/advanced/test-case#executedfunctions). [`testModule.executedFunctions()`](/api/advanced/test-module#executedfunctions) returns the functions that ran in a whole test module, and [`testModule.declaredFunctions()`](/api/advanced/test-module#declaredfunctions) every function of the modules it evaluated. Tools that select or skip tests after a change can compare these functions with the current code, for example, to rerun only the tests that ran a changed function.
 
 ```ts [vitest.config.ts]
 import { defineConfig } from 'vitest/config'
@@ -427,7 +427,7 @@ A function keeps the hash of the code it was created from. If a module is evalua
 ::: warning
 Functions are recorded in the order they run. Work that a test starts and does not wait for, and [concurrent](/api/test#test-concurrent) tests, can add functions to the record of another test.
 
-If [`isolate`](/config/isolate) is disabled, a module that a previous test file already evaluated is not evaluated again, so its top-level code, and its functions that the next test file reads with `toString()`, are not recorded for that test file.
+If [`isolate`](/config/isolate) is disabled, a module that a previous test file already evaluated is not evaluated again, so its top-level code, and its functions that the next test file reads with `toString()`, are not recorded for that test file, and its functions are not in that test file's `declaredFunctions()`.
 
 Class field initializers are part of the function that defines the class, and are not recorded when a class is instantiated.
 

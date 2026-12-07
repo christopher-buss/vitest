@@ -970,6 +970,7 @@ async function runSuite(suite: Suite, runner: VitestRunner): Promise<void> {
 
   if (suite.result?.state === 'fail') {
     markTasksAsSkipped(suite, runner)
+    takeDeclaredFunctions(suite, runner)
     // failed during collection
     updateTask('suite-failed-early', suite, runner)
     return
@@ -991,10 +992,12 @@ async function runSuite(suite: Suite, runner: VitestRunner): Promise<void> {
 
   if (suite.mode === 'skip') {
     suite.result.state = 'skip'
+    takeDeclaredFunctions(suite, runner)
 
     updateTask('suite-finished', suite, runner)
   } else if (suite.mode === 'todo') {
     suite.result.state = 'todo'
+    takeDeclaredFunctions(suite, runner)
 
     updateTask('suite-finished', suite, runner)
   } else {
@@ -1084,8 +1087,15 @@ async function runSuite(suite: Suite, runner: VitestRunner): Promise<void> {
     suite.result.duration = now() - start
 
     await runner.onAfterRunSuite?.(suite)
+    takeDeclaredFunctions(suite, runner)
 
     updateTask('suite-finished', suite, runner)
+  }
+}
+
+function takeDeclaredFunctions(suite: Suite, runner: VitestRunner): void {
+  if ('filepath' in suite && runner.takeDeclaredFunctions) {
+    suite.result!.declaredFunctions = runner.takeDeclaredFunctions()
   }
 }
 

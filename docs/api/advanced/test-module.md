@@ -169,6 +169,22 @@ describe('suite', () => {
 })
 ```
 
+## executedFunctions <Version type="experimental">5.2.0</Version> <Experimental /> {#executedfunctions}
+
+```ts
+function executedFunctions(): ReadonlyArray<ExecutedFunction>
+```
+
+The functions that ran while the module ran, if [`experimental.recordExecutedFunctions`](/config/experimental#experimental-recordexecutedfunctions) is enabled: in its tests and their hooks, in the callbacks and hooks of its suites, and while the module and its setup files were imported. This includes the callbacks of suites whose tests were filtered out. See [`testCase.executedFunctions()`](/api/advanced/test-case#executedfunctions) for the shape of each function.
+
+## declaredFunctions <Version type="experimental">5.2.0</Version> <Experimental /> {#declaredfunctions}
+
+```ts
+function declaredFunctions(): ReadonlyArray<ExecutedFunction>
+```
+
+Every function of the modules that Vitest evaluated while the module ran, whether it ran or not, if [`experimental.recordExecutedFunctions`](/config/experimental#experimental-recordexecutedfunctions) is enabled. A tool can look up the current hash of a function that an earlier run executed here, even if no test runs it now. A module that is not evaluated, such as one that only a changed branch imports, is not listed.
+
 ## toTestSpecification <Version>4.1.0</Version> {#totestspecification}
 
 ```ts

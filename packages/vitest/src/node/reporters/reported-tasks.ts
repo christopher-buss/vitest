@@ -17,6 +17,7 @@ import type { UserConsoleLog } from '../../types/general'
 import type { TestProject } from '../project'
 import type { TestSpecification } from '../test-specification'
 import { getRepeatSeed } from '../../utils/random'
+import { getTasks } from '../../utils/tasks'
 
 class ReportedTaskImplementation {
   /**
@@ -266,23 +267,16 @@ export class TestCase extends ReportedTaskImplementation {
    * The `afterAll` hooks of its suites are included once the module has finished.
    */
   public executedFunctions(): ReadonlyArray<ExecutedFunction> {
-    const functions = new Map<string, ExecutedFunction>()
-    const add = (list: ExecutedFunction[] | undefined) => {
-      for (const fn of list ?? []) {
-        functions.set(`${fn.file}\0${fn.declaration}\0${fn.hash}`, fn)
-      }
-    }
-    add(this.task.result?.executedFunctions)
+    const lists = [this.task.result?.executedFunctions]
     let parent = this.parent
     while (true) {
-      add(parent.task.executedFunctions)
-      add(parent.task.result?.executedFunctions)
+      lists.push(parent.task.executedFunctions, parent.task.result?.executedFunctions)
       if (parent.type === 'module') {
         break
       }
       parent = parent.parent
     }
-    return [...functions.values()]
+    return uniqueFunctions(lists)
   }
 
   /**
@@ -617,6 +611,31 @@ export class TestModule extends SuiteImplementation {
   declare public meta: () => TaskMeta
 
   /**
+   * @experimental
+   *
+   * The functions that ran while the module ran: in its tests and their hooks, in the callbacks and hooks of its suites,
+   * and while the module and its setup files were imported. Only available if `experimental.recordExecutedFunctions` is enabled.
+   */
+  public executedFunctions(): ReadonlyArray<ExecutedFunction> {
+    return uniqueFunctions(
+      getTasks(this.task).flatMap((task) => [
+        task.result?.executedFunctions,
+        task.type === 'suite' ? task.executedFunctions : undefined,
+      ]),
+    )
+  }
+
+  /**
+   * @experimental
+   *
+   * Every function of the modules that Vitest evaluated while the module ran, whether it ran or not.
+   * Only available if `experimental.recordExecutedFunctions` is enabled.
+   */
+  public declaredFunctions(): ReadonlyArray<ExecutedFunction> {
+    return this.task.result?.declaredFunctions ?? []
+  }
+
+  /**
    * Useful information about the module like duration, memory usage, etc.
    * If the module was not executed yet, all diagnostic values will return `0`.
    */
@@ -640,6 +659,16 @@ export class TestModule extends SuiteImplementation {
       workerId: this.task.workerId,
     }
   }
+}
+
+function uniqueFunctions(lists: (ExecutedFunction[] | undefined)[]): ExecutedFunction[] {
+  const functions = new Map<string, ExecutedFunction>()
+  for (const list of lists) {
+    for (const fn of list ?? []) {
+      functions.set(`${fn.file}\0${fn.declaration}\0${fn.hash}`, fn)
+    }
+  }
+  return [...functions.values()]
 }
 
 export interface TaskOptions {

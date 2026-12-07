@@ -359,6 +359,10 @@ export class TestRunner implements VitestTestRunner {
     return this.workerState.executedFunctionsRecorder?.take()
   }
 
+  takeDeclaredFunctions(): ExecutedFunction[] | undefined {
+    return this.workerState.executedFunctionsRecorder?.takeDeclared()
+  }
+
   private recordExecutedFunctions(next: Task | undefined): void {
     const functions = this.takeExecutedFunctions()
     const task = this.executedFunctionsTask

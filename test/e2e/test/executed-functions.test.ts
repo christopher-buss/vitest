@@ -581,13 +581,18 @@ test('records nothing without the option', async () => {
           onTestCaseResult(testCase) {
             records.push(testCase.executedFunctions())
           },
+          onTestRunEnd(testModules) {
+            for (const testModule of testModules) {
+              records.push(testModule.executedFunctions(), testModule.declaredFunctions())
+            }
+          },
         },
       ],
     },
   )
 
   expect(stderr).toBe('')
-  expect(records).toEqual([[]])
+  expect(records).toEqual([[], [], []])
 })
 
 test('records modules that cannot be instrumented as a whole', async () => {
@@ -772,4 +777,158 @@ test.for(['forks', 'vmThreads'] as const)('records a function read as text in %s
       "dep.ts function shown#0 > function nested#0",
     ]
   `)
+})
+
+async function runWithModuleFunctions(
+  structure: Parameters<typeof runInlineTests>[0],
+  config: TestUserConfig = {},
+) {
+  const executed: string[] = []
+  const declaredByModule: Record<string, string[]> = {}
+  const result = await runInlineTests(structure, {
+    ...config,
+    experimental: { recordExecutedFunctions: true },
+    reporters: [
+      {
+        onTestRunEnd(testModules) {
+          for (const testModule of testModules) {
+            const root = testModule.project.config.root
+            const label = (fn: { file: string; declaration: string }) =>
+              `${fn.file.replace(`${root}/`, '')} ${fn.declaration}`
+            executed.push(...testModule.executedFunctions().map(label))
+            declaredByModule[testModule.relativeModuleId] = testModule
+              .declaredFunctions()
+              .map(label)
+              .sort()
+          }
+        },
+      },
+    ],
+  })
+  return { ...result, executed: executed.sort(), declaredByModule }
+}
+
+test('records the functions a test module runs, also in suites whose tests are filtered out', async () => {
+  const { stderr, executed } = await runWithModuleFunctions(
+    {
+      'helpers.ts': ts`
+        export function collect() { return 1 }
+        export function inHook() { return 2 }
+        export function inTest() { return 3 }
+        export function unused() { return 4 }
+      `,
+      'basic.test.ts': ts`
+        import { beforeAll, describe, expect, test } from 'vitest'
+        import { collect, inHook, inTest } from './helpers'
+
+        beforeAll(() => {
+          inHook()
+        })
+
+        describe('filtered', () => {
+          collect()
+          test('skipped by the filter', () => {})
+        })
+
+        test('selected', () => {
+          expect(inTest()).toBe(3)
+        })
+
+        test('selected again', () => {
+          expect(inTest()).toBe(3)
+        })
+      `,
+    },
+    { testNamePattern: 'selected' },
+  )
+
+  expect(stderr).toBe('')
+  expect(executed.filter((fn) => fn.startsWith('helpers.ts'))).toMatchInlineSnapshot(`
+    [
+      "helpers.ts ",
+      "helpers.ts function collect#0",
+      "helpers.ts function inHook#0",
+      "helpers.ts function inTest#0",
+    ]
+  `)
+})
+
+test('lists every function of the modules a test module evaluated', async () => {
+  const { stderr, declaredByModule } = await runWithModuleFunctions({
+    'helpers.ts': ts`
+      export function used() { return 1 }
+      export function unused() { return 2 }
+    `,
+    'lazy.ts': ts`export function lazy() { return 3 }`,
+    'late.ts': ts`export function late() { return 5 }`,
+    'never.ts': ts`export function never() { return 4 }`,
+    'basic.test.ts': ts`
+      import { afterAll, describe, expect, test } from 'vitest'
+      import { used } from './helpers'
+
+      afterAll(async () => {
+        await import('./late')
+      })
+
+      describe('nested', () => {
+        test('imports a module while it runs', async () => {
+          const { lazy } = await import('./lazy')
+          expect(used() + lazy()).toBe(4)
+        })
+      })
+    `,
+  })
+
+  expect(stderr).toBe('')
+  expect(declaredByModule['basic.test.ts'].filter((fn) => !fn.startsWith('basic.test.ts')))
+    .toMatchInlineSnapshot(`
+    [
+      "helpers.ts ",
+      "helpers.ts function unused#0",
+      "helpers.ts function used#0",
+      "late.ts ",
+      "late.ts function late#0",
+      "lazy.ts ",
+      "lazy.ts function lazy#0",
+    ]
+  `)
+})
+
+test('lists only the modules each test module evaluated in a shared worker', async () => {
+  const { declaredByModule } = await runWithModuleFunctions(
+    {
+      'first.ts': ts`export function first() { return 1 }`,
+      'second.ts': ts`export function second() { return 2 }`,
+      'third.ts': ts`export function third() { return 3 }`,
+      'fourth.ts': ts`export function fourth() { return 4 }`,
+      'a.test.ts': ts`
+        import { expect, test } from 'vitest'
+        import { first } from './first'
+        test('first', () => expect(first()).toBe(1))
+      `,
+      'b.test.ts': ts`
+        import { expect, test } from 'vitest'
+        import { second } from './second'
+        test('second', () => expect(second()).toBe(2))
+      `,
+      'c.test.ts': ts`
+        import { third } from './third'
+        third()
+        throw new Error('fails at collection')
+      `,
+      'd.test.ts': ts`
+        import { test } from 'vitest'
+        import { fourth } from './fourth'
+        test.skip('fourth', () => fourth())
+      `,
+    },
+    { isolate: false, maxWorkers: 1 },
+  )
+
+  const helpers = (module: string) =>
+    declaredByModule[module].filter((fn) => /^(first|second|third|fourth)\.ts/.test(fn))
+  expect(helpers('a.test.ts')).toEqual(['first.ts ', 'first.ts function first#0'])
+  expect(helpers('b.test.ts')).toEqual(['second.ts ', 'second.ts function second#0'])
+  expect(helpers('c.test.ts')).toEqual(['third.ts ', 'third.ts function third#0'])
+  expect(helpers('d.test.ts')).toEqual(['fourth.ts ', 'fourth.ts function fourth#0'])
 })
