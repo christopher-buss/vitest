@@ -304,7 +304,7 @@ function recordRegistration(task: Test | Suite, error: Error) {
   if (runner.recordRegistration) {
     const stack = findRegistrationStackTrace(currentTestFilepath, error)
     if (stack) {
-      runner.recordRegistration(task, { line: stack.line, column: stack.column })
+      runner.recordRegistration(task, stack)
     }
   }
 }
