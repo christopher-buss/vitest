@@ -1035,3 +1035,41 @@ test('matches a decorated method to its original method', async () => {
     identities('resizes', 'instrumented.ts').filter((fn) => !fn.startsWith('function count#0 ')),
   ).toEqual(identities('resizes', 'plain.ts'))
 })
+
+test('keys a module that imports a dependency by its original source', async () => {
+  const parse = ts`
+    import * as dependency from 'cjs-dependency'
+    export function parse(value: string): number { return dependency.size ? value.length : 0 }
+  `
+  const { stderr, identities } = await runWithExecutedFunctions(
+    {
+      'node_modules/cjs-dependency/package.json': JSON.stringify({
+        name: 'cjs-dependency',
+        main: 'index.js',
+      }),
+      'node_modules/cjs-dependency/index.js': 'exports.size = 1',
+      'plain.ts': parse,
+      'instrumented.ts': instrumented(
+        'instrumented.ts',
+        parse,
+        `function count(id: string) { return id }\n`,
+        `count('1');`,
+      ),
+      'basic.test.ts': ts`
+      import { expect, test } from 'vitest'
+      import { parse as plain } from './plain'
+      import { parse as instrumented } from './instrumented'
+
+      test('parses', () => {
+        expect(plain('ab') + instrumented('ab')).toBe(4)
+      })
+    `,
+    },
+    { deps: { optimizer: { ssr: { enabled: true, include: ['cjs-dependency'] } } } },
+  )
+
+  expect(stderr).toBe('')
+  expect(
+    identities('parses', 'instrumented.ts').filter((fn) => !fn.startsWith('function count#0 ')),
+  ).toEqual(identities('parses', 'plain.ts'))
+})

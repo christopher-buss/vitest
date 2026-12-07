@@ -318,7 +318,7 @@ function slotsInOriginal(
     }
     const parentSlot = parent ? slots[evaluated.functions.indexOf(parent)] : 0
     if (slots[index] !== -1 && !isNestedIn(slots[index], parentSlot, original.parents)) {
-      return undefined
+      slots[index] = -1
     }
   }
   return slots
