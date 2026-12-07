@@ -398,8 +398,8 @@ export class TestRunner implements VitestTestRunner {
 
   private recordExecutedFunctions(closed: Task | undefined, opened: Task | undefined): void {
     const functions = this.takeExecutedFunctions()
-    for (const task of this.executedFunctionsTasks) {
-      if (functions?.length) {
+    if (functions?.length) {
+      for (const task of this.executedFunctionsTasks) {
         this.executedFunctions.set(task, [
           ...(this.executedFunctions.get(task) ?? []),
           ...functions,

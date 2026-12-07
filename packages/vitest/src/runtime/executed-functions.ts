@@ -190,7 +190,7 @@ export class ExecutedFunctionsRecorder {
     if (!load || !node.evaluated) {
       return
     }
-    for (const functions of [this.executed, this.history, ...this.functionsOfLoading()]) {
+    for (const functions of this.targets()) {
       functions.addAll(load.functions)
     }
     for (const evaluation of load.evaluations) {
@@ -250,7 +250,7 @@ export class ExecutedFunctionsRecorder {
   }
 
   private collect(): void {
-    const targets = [this.executed, this.history, ...this.functionsOfLoading()]
+    const targets = this.targets()
     for (const evaluation of this.evaluations.values()) {
       const marks = evaluation.marks
       for (let slot = marks.indexOf(1); slot !== -1; slot = marks.indexOf(1, slot + 1)) {
@@ -262,8 +262,8 @@ export class ExecutedFunctionsRecorder {
     }
   }
 
-  private functionsOfLoading(): FunctionSet[] {
-    return [...this.loading].map((load) => load.functions)
+  private targets(): FunctionSet[] {
+    return [this.executed, this.history, ...[...this.loading].map((load) => load.functions)]
   }
 
   private declare(evaluation: Evaluation): void {
