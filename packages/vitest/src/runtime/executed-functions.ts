@@ -7,7 +7,7 @@ import { parse } from 'acorn'
 import { dirname, resolve } from 'pathe'
 
 const MARKS = '__vitest_executed_functions_'
-const MARKS_IN_TEXT = /__vitest_executed_functions_(\d+)__\[/
+const MARKS_IN_TEXT = new RegExp(`${MARKS}(\\d+)__\\[`)
 
 const probedModules: ProbedModule[] = []
 const recorderOfRealm = new WeakMap<object, ExecutedFunctionsRecorder>()
@@ -47,7 +47,7 @@ interface OriginalSource {
 interface ProbedModule {
   id: number
   code: string
-  source: string
+  unprobedCode: string
   edits: [position: number, text: string][]
   functions: { start: number; end: number; slot: number }[]
   declarations: DeclaredFunction[]
@@ -145,7 +145,7 @@ export class ExecutedFunctionsRecorder {
     const edits: [position: number, text: string][] = [[0, `${mark(id, 0)};`]]
     const functions = evaluated.functions.map((fn, index) => {
       const slot = slots ? slots[index] : index + 1
-      for (const expression of [...preBodyExpressions(fn.node.params), fn.node.body]) {
+      for (const expression of [...parameterExpressions(fn.node.params), fn.node.body]) {
         if (expression.type === 'BlockStatement') {
           edits.push([expression.start + 1, `${mark(id, slot)};`])
         } else {
@@ -166,7 +166,7 @@ export class ExecutedFunctionsRecorder {
     const module: ProbedModule = {
       id,
       code: probed,
-      source: code,
+      unprobedCode: code,
       edits,
       functions,
       declarations,
@@ -431,36 +431,50 @@ function mark(module: number, index: number) {
   return `${marksName(module)}[${index}]=1`
 }
 
-function preBodyExpressions(node: any): any[] {
+function parameterExpressions(node: any): any[] {
   if (Array.isArray(node)) {
-    return node.flatMap(preBodyExpressions)
+    return node.flatMap(parameterExpressions)
   }
   switch (node?.type) {
     case 'AssignmentPattern':
-      return [...preBodyExpressions(node.left), node.right]
+      return [
+        ...parameterExpressions(node.left),
+        ...(isAnonymousDefinition(node.right) ? [] : [node.right]),
+      ]
     case 'ArrayPattern':
-      return preBodyExpressions(node.elements)
+      return parameterExpressions(node.elements)
     case 'ObjectPattern':
-      return preBodyExpressions(node.properties)
+      return parameterExpressions(node.properties)
     case 'Property':
-      return [...(node.computed ? [node.key] : []), ...preBodyExpressions(node.value)]
+      return [...(node.computed ? [node.key] : []), ...parameterExpressions(node.value)]
     case 'RestElement':
-      return preBodyExpressions(node.argument)
+      return parameterExpressions(node.argument)
     default:
       return []
   }
 }
 
+function isAnonymousDefinition(node: any) {
+  return (
+    (node.type === 'ArrowFunctionExpression' ||
+      node.type === 'FunctionExpression' ||
+      node.type === 'ClassExpression') &&
+    !node.id
+  )
+}
+
 function instrumentRealm(prototype: typeof Function.prototype) {
   const toString = prototype.toString
-  prototype.toString = {
+  const wrapper = {
     toString(this: unknown) {
-      if (this === prototype.toString) {
+      if (this === wrapper) {
         return Reflect.apply(toString, toString, [])
       }
       return readAsText(Reflect.apply(toString, this, []), recorderOfRealm.get(prototype))
     },
   }.toString
+  Object.setPrototypeOf(wrapper, prototype)
+  prototype.toString = wrapper
 }
 
 function readAsText(text: string, recorder: ExecutedFunctionsRecorder | undefined): string {
@@ -469,13 +483,13 @@ function readAsText(text: string, recorder: ExecutedFunctionsRecorder | undefine
   if (probedStart === -1) {
     return text
   }
-  const start = sourceOffset(module, probedStart)
-  const end = sourceOffset(module, probedStart + text.length)
+  const start = unprobedOffset(module, probedStart)
+  const end = unprobedOffset(module, probedStart + text.length)
   recorder?.markRange(module, start, end)
-  return module.source.slice(start, end)
+  return module.unprobedCode.slice(start, end)
 }
 
-function sourceOffset(module: ProbedModule, probedOffset: number): number {
+function unprobedOffset(module: ProbedModule, probedOffset: number): number {
   let inserted = 0
   for (const [position, text] of module.edits) {
     if (position + inserted + text.length > probedOffset) {

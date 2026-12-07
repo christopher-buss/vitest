@@ -414,9 +414,9 @@ Vitest instruments every function of every module that it evaluates. A test's re
 Each function is described by its `file`, its `declaration` and a `hash` of its code:
 
 - The declaration lists the enclosing classes and functions and the function itself, from the outermost, such as `class Store#0 > method get#0`. The number counts the earlier siblings with the same kind and name, so two functions with the same code have different declarations. The top-level code of a module has an empty declaration.
-- The hash covers the code of the function without types and comments. The body of each nested function is replaced by its declaration, so a change inside a nested function's body changes only the nested function's hash. A change to its parameters, which decide its `length` and can throw before the body runs, also changes the hash of the function that creates it.
+- The hash covers the code of the function without types and comments. The body of each nested function is replaced by its declaration, so a change inside a nested function's body changes only the nested function's hash. Its parameters, which decide its `length` and can throw before the body runs, stay part of the hash of the function that creates it, including any function written in them.
 
-A function is recorded when its body starts and when one of its default values or computed keys in its parameters runs, even if it throws. A function that a test reads as text with `toString()` is recorded with the functions nested in it, and the text does not contain the instrumentation.
+A function is recorded when its body starts and when one of the default values or computed keys in its parameters runs, even if it throws. A function that a test reads with `toString()` is recorded with the functions nested in it, and the text does not contain the instrumentation. Like every hash, theirs leaves out comments and formatting, which `toString()` returns.
 
 Declarations and hashes come from the original source of a module: Vitest follows the module's source map to the original file, strips its types with Vite's TypeScript transform, and matches each evaluated function to the original function it was made from. Code that a tool inserted before Vite, such as a code coverage or mutation testing instrumenter, changes neither, as long as the tool provides a source map. Import paths that Vite resolved do not change them either. A function that has no code in the original source, such as one the tool added, takes its declaration and hash from the code Vite evaluates. Code that a Vite plugin generates inside a module from other input, such as the imports of an [`import.meta.glob`](https://vite.dev/guide/features#glob-import), is not part of any hash.
 
@@ -427,7 +427,9 @@ A function keeps the hash of the code it was created from. If a module is evalua
 ::: warning
 Functions are recorded in the order they run. Work that a test starts and does not wait for, and [concurrent](/api/test#test-concurrent) tests, can add functions to the record of another test.
 
-If [`isolate`](/config/isolate) is disabled, a module that a previous test file already evaluated is not evaluated again, so its top-level code is not recorded for the next test file.
+If [`isolate`](/config/isolate) is disabled, a module that a previous test file already evaluated is not evaluated again, so its top-level code, and its functions that the next test file reads with `toString()`, are not recorded for that test file.
+
+Class field initializers are part of the function that defines the class, and are not recorded when a class is instantiated.
 
 Externalized modules are not instrumented, so their functions are not recorded. This option has no effect in browser mode or if [`experimental.viteModuleRunner`](#experimental-vitemodulerunner) is disabled, and it cannot be used with the `v8` [coverage provider](/config/coverage#coverage-provider).
 :::

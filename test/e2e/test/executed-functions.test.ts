@@ -634,9 +634,9 @@ test('records which nested function is created at each position', async () => {
   const result = await runWithExecutedFunctions({
     'dep.ts': ts`
       export const verdicts = [function yes() { return 1 }, function no() { return 0 }]
-      export const closures = []
-      { let n = 1; closures.push(() => n) }
-      { let n = 2; closures.push(() => -n) }
+      export const readers = {}
+      { let n = 1; readers.first = function first() { return n } }
+      { let n = 2; readers.second = function second() { return -n } }
     `,
     'basic.test.ts': ts`
       import { writeFileSync } from 'node:fs'
@@ -645,30 +645,31 @@ test('records which nested function is created at each position', async () => {
       const first = await import('./dep.ts')
       writeFileSync(new URL('./dep.ts', import.meta.url), [
         'export const verdicts = [function no() { return 0 }, function yes() { return 1 }]',
-        'export const closures = []',
-        '{ let n = 1; closures.push(() => -n) }',
-        '{ let n = 2; closures.push(() => n) }',
+        'export const readers = {}',
+        '{ let n = 1; readers.second = function second() { return -n } }',
+        '{ let n = 2; readers.first = function first() { return n } }',
       ].join('\n'))
       const second = await import('./dep.ts?second')
 
       test('calls the first of each', () => {
-        expect(first.verdicts[0]() + first.closures[0]()).toBe(2)
-        expect(second.verdicts[0]() + second.closures[0]()).toBe(-1)
+        expect(first.verdicts[0]() + first.readers.first()).toBe(2)
+        expect(second.verdicts[0]() + second.readers.first()).toBe(2)
       })
     `,
   })
 
   expect(result.stderr).toBe('')
+  expect(Object.values(result.testTree()['basic.test.ts'])).toEqual(['passed'])
   const hashes = (declaration: string) =>
     result.records['calls the first of each']
       .filter((fn) => fn.file === '<root>/dep.ts' && fn.declaration === declaration)
       .map((fn) => fn.hash)
   expect(new Set(hashes('')).size).toBe(2)
-  expect(new Set(hashes('arrow #0')).size).toBe(2)
+  expect(new Set(hashes('function first#0')).size).toBe(1)
 })
 
 test('records a function whose parameters throw before its body', async () => {
-  const { stderr, declarations } = await runWithExecutedFunctions({
+  const { stderr, declarations, testTree } = await runWithExecutedFunctions({
     'dep.ts': ts`
       export function fromDefault(value = fail()) { return value }
       export function* fromGenerator(value = fail()) { yield value }
@@ -676,6 +677,7 @@ test('records a function whose parameters throw before its body', async () => {
       export function fromElement([, value = fail()]) { return value }
       export function fromKey({ [fail()]: value }) { return value }
       export function fromRest(...[value = fail()]) { return value }
+      export function named(callback = () => {}, Type = class {}) { return [callback.name, Type.name] }
       function fail() { throw new Error('missing') }
     `,
     'basic.test.ts': ts`
@@ -689,11 +691,13 @@ test('records a function whose parameters throw before its body', async () => {
         expect(() => dep.fromElement([])).toThrow('missing')
         expect(() => dep.fromKey({})).toThrow('missing')
         expect(() => dep.fromRest()).toThrow('missing')
+        expect(dep.named()).toEqual(['callback', 'Type'])
       })
     `,
   })
 
   expect(stderr).toBe('')
+  expect(testTree()).toEqual({ 'basic.test.ts': { 'throws in the parameters': 'passed' } })
   expect(declarations('throws in the parameters', 'dep.ts')).toMatchInlineSnapshot(`
     [
       "dep.ts ",
@@ -704,6 +708,7 @@ test('records a function whose parameters throw before its body', async () => {
       "dep.ts function fromKey#0",
       "dep.ts function fromProperty#0",
       "dep.ts function fromRest#0",
+      "dep.ts function named#0",
     ]
   `)
 })
@@ -726,6 +731,7 @@ test('keeps the parameters of each nested function in the hash of the function t
   })
 
   expect(result.stderr).toBe('')
+  expect(Object.values(result.testTree()['basic.test.ts'])).toEqual(['passed'])
   const hashes = result.records['reads the length of both']
     .filter((fn) => fn.declaration === 'function make#0')
     .map((fn) => fn.hash)
@@ -733,34 +739,37 @@ test('keeps the parameters of each nested function in the hash of the function t
 })
 
 test.for(['forks', 'vmThreads'] as const)('records a function read as text in %s', async (pool) => {
-  const { stderr, declarations } = await runWithExecutedFunctions(
+  const { stderr, declarations, testTree } = await runWithExecutedFunctions(
     {
       'dep.ts': ts`
-          export function shown(value = 1) { return () => value }
-          export function hidden() { return 2 }
-        `,
+        export function shown(value = 1) { return function nested() { return value } }
+        export const curried = () => () => 1
+        export function hidden() { return 2 }
+      `,
       'basic.test.ts': ts`
-          import { expect, test } from 'vitest'
-          import { shown } from './dep'
+        import { expect, test } from 'vitest'
+        import { curried, shown } from './dep'
 
-          test('reads a function as text', () => {
-            expect(String(shown)).not.toContain('__vitest')
-            expect(String(shown())).toBe('() => value')
-            expect(String(Math.max)).toContain('[native code]')
-            expect(Function.prototype.toString.toString()).toContain('[native code]')
-            expect(shown.toString()).toMatch(/^function shown\(value = 1\) {\s+return \(\) => value;?\s+}$/)
-          })
-        `,
+        test('reads a function as text', () => {
+          expect(String(shown)).toBe('function shown(value = 1) {\n\treturn function nested() {\n\t\treturn value;\n\t};\n}')
+          expect(String(curried)).toBe('() => () => 1')
+          expect(String(Math.max)).toBe('function max() { [native code] }')
+          expect(Function.prototype.toString.toString()).toBe('function toString() { [native code] }')
+        })
+      `,
     },
     { pool },
   )
 
   expect(stderr).toBe('')
+  expect(testTree()).toEqual({ 'basic.test.ts': { 'reads a function as text': 'passed' } })
   expect(declarations('reads a function as text', 'dep.ts')).toMatchInlineSnapshot(`
-      [
-        "dep.ts ",
-        "dep.ts function shown#0",
-        "dep.ts function shown#0 > arrow #0",
-      ]
-    `)
+    [
+      "dep.ts ",
+      "dep.ts arrow curried#0",
+      "dep.ts arrow curried#0 > arrow #0",
+      "dep.ts function shown#0",
+      "dep.ts function shown#0 > function nested#0",
+    ]
+  `)
 })
