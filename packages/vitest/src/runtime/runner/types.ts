@@ -252,7 +252,7 @@ export interface TaskResult {
    */
   declaredFunctions?: ExecutedFunction[]
   /**
-   * The functions the worker ran before and while the file was running, if it does not isolate modules.
+   * The functions the worker ran since its modules were last reset, if it does not isolate modules.
    * @internal
    */
   workerFunctions?: ExecutedFunction[]

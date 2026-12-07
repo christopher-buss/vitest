@@ -6,7 +6,7 @@ import type {
   ModuleRunnerImportMeta,
 } from 'vite/module-runner'
 import type { VitestFetchResult } from '../../types/general'
-import type { ExecutedFunctionsRecorder } from '../executed-functions'
+import type { ExecutedFunctionsRecorder, ProbedEvaluation } from '../executed-functions'
 import type { GetterTracker } from '../getter-tracker'
 import type { VitestEvaluatedModules } from './evaluatedModules'
 import type { ModuleExecutionInfo } from './moduleDebug'
@@ -394,7 +394,7 @@ export class VitestModuleEvaluator implements ModuleEvaluator {
     }
 
     const recorder = this.options.executedFunctionsRecorder
-    let probed: Awaited<ReturnType<ExecutedFunctionsRecorder['probe']>> | undefined
+    let probed: ProbedEvaluation | undefined
     if (recorder) {
       probed = await recorder.probe(
         code,

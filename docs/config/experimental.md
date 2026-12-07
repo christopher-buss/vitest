@@ -411,7 +411,7 @@ Vitest instruments every function of every module that it evaluates. A test's re
 - in the callbacks and the `beforeAll`, `afterAll` and `aroundAll` hooks of its suites, but not of other suites
 - while its test file and [setup files](/config/setupfiles) were imported, including what each module they import ran when it was first evaluated, even if an earlier test file evaluated it in the same worker
 
-Functions are recorded in the window where they run. A test that runs at the same time as another, such as a [concurrent](/api/test#test-concurrent) test, records everything that ran while it was running. An async function or generator that resumes after an `await`, a `yield` or a `for await` step is recorded again where it resumes. Work that a test starts and does not wait for is recorded by the test or hook that is running when it runs: it cannot change the result of a test that already finished.
+Functions are recorded by the test or hook that is running when they run. A test that runs at the same time as another, such as a [concurrent](/api/test#test-concurrent) test, records everything that ran while it was running. An async function or generator that resumes after an `await`, a `yield` or a `for await` step is recorded again by the test or hook that is running when it resumes, also if it resumes into a `catch` or `finally` block. Work that a test starts and does not wait for is recorded by the test or hook that is running when it runs: it cannot change the result of a test that already finished.
 
 Each function is described by its `file`, its `declaration` and a `hash` of its code:
 

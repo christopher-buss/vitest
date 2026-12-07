@@ -409,7 +409,7 @@ export class TestRunner implements VitestTestRunner {
     if (closed) {
       this.executedFunctionsTasks.delete(closed)
     }
-    if (opened) {
+    if (opened && ![...this.executedFunctionsTasks].some((task) => isWithin(task, opened))) {
       this.executedFunctionsTasks.add(opened)
     }
   }
@@ -492,4 +492,13 @@ function getStartFakeRandom(
     return false
   }
   return config.fakeRandom.enableGlobally || undefined
+}
+
+function isWithin(task: Task, suite: Task): boolean {
+  for (let parent = task.suite; parent; parent = parent.suite) {
+    if (parent === suite) {
+      return true
+    }
+  }
+  return task !== suite && task.file === suite
 }

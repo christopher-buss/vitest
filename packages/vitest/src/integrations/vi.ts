@@ -832,6 +832,7 @@ function createVitest(): VitestUtils {
 
     resetModules() {
       resetModules(state().evaluatedModules)
+      state().executedFunctionsRecorder?.resetModules()
       return utils
     },
 

@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { Worker } from 'node:worker_threads'
 import MagicString from 'magic-string'
 import { expect, test } from 'vitest'
-import { runInlineTests, ts } from '#test-utils'
+import { runInlineTests, StableTestFileOrderSorter, ts } from '#test-utils'
 
 async function runWithExecutedFunctions(
   structure: Parameters<typeof runInlineTests>[0],
@@ -921,6 +921,7 @@ async function runWithModuleFunctions(
   config: TestUserConfig = {},
 ) {
   const executed: string[] = []
+  const executedByModule: Record<string, string[]> = {}
   const declaredByModule: Record<string, string[]> = {}
   const result = await runInlineTests(structure, {
     ...config,
@@ -932,7 +933,11 @@ async function runWithModuleFunctions(
             const root = testModule.project.config.root
             const label = (fn: { file: string; declaration: string }) =>
               `${fn.file.replace(`${root}/`, '')} ${fn.declaration}`
-            executed.push(...testModule.executedFunctions().map(label))
+            executedByModule[testModule.relativeModuleId] = testModule
+              .executedFunctions()
+              .map(label)
+              .sort()
+            executed.push(...executedByModule[testModule.relativeModuleId])
             declaredByModule[testModule.relativeModuleId] = testModule
               .declaredFunctions()
               .map(label)
@@ -942,7 +947,7 @@ async function runWithModuleFunctions(
       },
     ],
   })
-  return { ...result, executed: executed.sort(), declaredByModule }
+  return { ...result, executed: executed.sort(), executedByModule, declaredByModule }
 }
 
 test('records the functions a test module runs, also in suites whose tests are filtered out', async () => {
@@ -1400,44 +1405,33 @@ test('records the loading of a module in each file that imports it in a shared w
 })
 
 test('gives a test module what earlier files ran in a worker that does not isolate modules', async () => {
-  const order: string[] = []
-  const executedByModule: Record<string, string[]> = {}
-  const structure = {
-    'cache.ts': ts`
-      let cached: number | undefined
-      export function compute() { return 42 }
-      export function read() { return (cached ??= compute()) }
-    `,
-    'a.test.ts': ts`
-      import { expect, test } from 'vitest'
-      import { read } from './cache'
-      test('first', () => expect(read()).toBe(42))
-    `,
-    'b.test.ts': ts`
-      import { expect, test } from 'vitest'
-      import { read } from './cache'
-      test('second', () => expect(read()).toBe(42))
-    `,
-  }
-  const reporter = {
-    onTestModuleEnd(testModule: any) {
-      order.push(testModule.relativeModuleId)
-      executedByModule[testModule.relativeModuleId] = testModule
-        .executedFunctions()
-        .filter((fn: { file: string }) => fn.file.endsWith('cache.ts'))
-        .map((fn: { declaration: string }) => fn.declaration)
-        .sort()
+  const { stderr, executedByModule } = await runWithModuleFunctions(
+    {
+      'cache.ts': ts`
+        let cached: number | undefined
+        export function compute() { return 42 }
+        export function read() { return (cached ??= compute()) }
+      `,
+      'a.test.ts': ts`
+        import { expect, test } from 'vitest'
+        import { read } from './cache'
+        test('first', () => expect(read()).toBe(42))
+      `,
+      'b.test.ts': ts`
+        import { expect, test } from 'vitest'
+        import { read } from './cache'
+        test('second', () => expect(read()).toBe(42))
+      `,
     },
-  }
-  const result = await runInlineTests(structure, {
-    isolate: false,
-    maxWorkers: 1,
-    experimental: { recordExecutedFunctions: true },
-    reporters: [reporter],
-  })
+    { isolate: false, maxWorkers: 1, sequence: { sequencer: StableTestFileOrderSorter } },
+  )
 
-  expect(result.stderr).toBe('')
-  expect(executedByModule[order[1]]).toEqual(['', 'function compute#0', 'function read#0'])
+  expect(stderr).toBe('')
+  expect(executedByModule['b.test.ts'].filter((fn) => fn.startsWith('cache.ts'))).toEqual([
+    'cache.ts ',
+    'cache.ts function compute#0',
+    'cache.ts function read#0',
+  ])
 })
 
 test('records the work of tests that run at the same time in each of them', async () => {
@@ -1457,15 +1451,20 @@ test('records the work of tests that run at the same time in each of them', asyn
       })
 
       test.concurrent('fast', async () => {
+        await sleep(10)
         expect(early()).toBe(2)
         await sleep(100)
       })
+
+      test.concurrent('done', async () => {})
     `,
   })
 
   expect(result.stderr).toBe('')
-  expect(result.declarations('slow', 'helpers.ts')).toContain('helpers.ts function late#0')
-  expect(result.declarations('fast', 'helpers.ts')).toContain('helpers.ts function late#0')
+  const both = ['helpers.ts ', 'helpers.ts function early#0', 'helpers.ts function late#0']
+  expect(result.declarations('slow', 'helpers.ts')).toEqual(both)
+  expect(result.declarations('fast', 'helpers.ts')).toEqual(both)
+  expect(result.declarations('done', 'helpers.ts')).toEqual(['helpers.ts '])
 })
 
 test('records an async function or generator in the test where it resumes', async () => {
@@ -1484,21 +1483,43 @@ test('records an async function or generator in the test where it resumes', asyn
       }
       export async function total(source: AsyncIterable<number>) {
         let sum = 0
-        outer: for await (const value of source) if (value > 1) continue outer; else sum += value
+        outer: inner: for await (const value of source) if (value > 1) continue outer; else sum += value
         for await (const value of source) {
           sum += value
         }
         return sum
       }
+      export const settled = async (promise: Promise<void>) => await promise
+      export async function guarded(promise: Promise<void>) {
+        try {
+          await promise
+        } catch {
+          return 'caught'
+        }
+      }
+      export async function first(source: AsyncIterable<number>) {
+        found: {
+          for await (const value of source) {
+            break found
+          }
+        }
+        return 'found'
+      }
     `,
     'basic.test.ts': ts`
       import { expect, test } from 'vitest'
-      import { numbers, release, total, waiting } from './helpers'
+      import { first, guarded, numbers, release, settled, total, waiting } from './helpers'
 
       const generator = numbers()
       let pending: Promise<number>
       let counting: Promise<number>
       let feed = () => {}
+      let fail = (_error: Error) => {}
+      let close = () => {}
+      let settle = () => {}
+      let caught: Promise<string | undefined>
+      let found: Promise<string>
+      let done: Promise<void>
 
       async function* slowly() {
         yield 1
@@ -1510,6 +1531,14 @@ test('records an async function or generator in the test where it resumes', asyn
         await generator.next()
         pending = waiting()
         counting = total(slowly())
+        caught = guarded(new Promise<void>((_resolve, reject) => { fail = reject }))
+        found = first({
+          [Symbol.asyncIterator]: () => ({
+            next: async () => ({ value: 1, done: false }),
+            return: () => new Promise((resolve) => { close = () => resolve({ value: undefined, done: true }) }),
+          }),
+        })
+        done = settled(new Promise<void>((resolve) => { settle = resolve }))
       })
 
       test('resumes', async () => {
@@ -1518,18 +1547,29 @@ test('records an async function or generator in the test where it resumes', asyn
         expect(await pending).toBe(1)
         feed()
         expect(await counting).toBe(1)
+        fail(new Error('rejected'))
+        expect(await caught).toBe('caught')
+        close()
+        expect(await found).toBe('found')
+        settle()
+        await done
       })
     `,
   })
 
   expect(result.stderr).toBe('')
-  expect(result.declarations('resumes', 'helpers.ts')).toEqual(
-    expect.arrayContaining([
-      'helpers.ts function numbers#0',
-      'helpers.ts function total#0',
-      'helpers.ts function waiting#0',
-    ]),
-  )
+  expect(result.declarations('resumes', 'helpers.ts')).toMatchInlineSnapshot(`
+    [
+      "helpers.ts ",
+      "helpers.ts arrow settled#0",
+      "helpers.ts function first#0",
+      "helpers.ts function guarded#0",
+      "helpers.ts function numbers#0",
+      "helpers.ts function release#0",
+      "helpers.ts function total#0",
+      "helpers.ts function waiting#0",
+    ]
+  `)
 })
 
 test('records a function that a later test file reads with toString in a shared worker', async () => {
@@ -1559,8 +1599,7 @@ test('records a function that a later test file reads with toString in a shared 
 })
 
 test('forgets what earlier test files ran once the modules are reset', async () => {
-  const executedByModule: Record<string, string[]> = {}
-  const result = await runInlineTests(
+  const { stderr, executedByModule } = await runWithModuleFunctions(
     {
       'helper.ts': ts`export function helper() { return 1 }`,
       'a.test.ts': ts`
@@ -1574,34 +1613,12 @@ test('forgets what earlier test files ran once the modules are reset', async () 
         test('resets', () => expect(1).toBe(1))
       `,
     },
-    {
-      isolate: false,
-      maxWorkers: 1,
-      sequence: {
-        sequencer: class {
-          async shard(files: any) {
-            return files
-          }
-          async sort(files: any) {
-            return [...files].sort((a: any, b: any) => a.moduleId.localeCompare(b.moduleId))
-          }
-        },
-      },
-      experimental: { recordExecutedFunctions: true },
-      reporters: [
-        {
-          onTestModuleEnd(testModule) {
-            executedByModule[testModule.relativeModuleId] = testModule
-              .executedFunctions()
-              .filter((fn) => fn.file.endsWith('helper.ts'))
-              .map((fn) => fn.declaration)
-          },
-        },
-      ],
-    },
+    { isolate: false, maxWorkers: 1, sequence: { sequencer: StableTestFileOrderSorter } },
   )
 
-  expect(result.stderr).toBe('')
-  expect(executedByModule['a.test.ts']).toEqual(['', 'function helper#0'])
-  expect(executedByModule['b.test.ts']).toEqual([])
+  const helper = (module: string) =>
+    executedByModule[module].filter((fn) => fn.startsWith('helper.ts'))
+  expect(stderr).toBe('')
+  expect(helper('a.test.ts')).toEqual(['helper.ts ', 'helper.ts function helper#0'])
+  expect(helper('b.test.ts')).toEqual([])
 })

@@ -89,7 +89,7 @@ interface Load {
   evaluations: Set<Evaluation>
 }
 
-interface ProbedEvaluation {
+export interface ProbedEvaluation {
   code: string
   argumentName: string
   marks: Uint8Array
@@ -182,9 +182,6 @@ export class ExecutedFunctionsRecorder {
     }
   }
 
-  /**
-   * Adds what the module and its imports ran while they loaded, when the module is imported again.
-   */
   public imported(node: { evaluated: boolean }): void {
     const load = this.loads.get(node)
     if (!load || !node.evaluated) {
@@ -225,9 +222,6 @@ export class ExecutedFunctionsRecorder {
     return functions
   }
 
-  /**
-   * Every function that ran since the modules were last reset.
-   */
   public ran(): ExecutedFunction[] {
     this.collect()
     return this.history.functions(this.registrations)
@@ -320,13 +314,15 @@ export class ExecutedFunctionsRecorder {
     })
     for (const { node, statement, owner } of evaluated.resumes) {
       const probe = mark(id, slotOf.get(owner)!)
-      if (node.type === 'ForOfStatement') {
+      if (node.type === 'BlockStatement') {
+        insertions.statement(node.start + 1, `${probe};`)
+      } else if (node.type === 'ForOfStatement') {
         if (node.body.type === 'BlockStatement') {
           insertions.statement(node.body.start + 1, `${probe};`)
         } else {
           insertions.wrap(node.body, `{${probe};`, '}')
         }
-        insertions.wrap(statement, '{', `;${probe}}`)
+        insertions.wrap(statement, 'try{', `}finally{${probe}}`)
       } else {
         insertions.wrap(node, '[', `,${probe}][0]`)
       }
@@ -585,6 +581,16 @@ function parseCode(text: string): ParsedCode {
     ) {
       resumes.push({ node, statement: labels.get(node) ?? node, owner: scope.owner })
     }
+    if (
+      node.type === 'TryStatement' &&
+      (!scope.owner || scope.owner.node.async || scope.owner.node.generator)
+    ) {
+      for (const block of [node.handler?.body, node.finalizer]) {
+        if (block) {
+          resumes.push({ node: block, statement: block, owner: scope.owner })
+        }
+      }
+    }
     const label = declarationLabel(node, parent)
     if (label === undefined) {
       visitChildren(node, scope)
@@ -678,17 +684,25 @@ function declarationsOf(code: ParsedCode): DeclaredFunction[] {
   return declarations
 }
 
+const CLOSING = 0
+const STATEMENT = 1
+const OPENING = 2
+
 class Insertions {
   private list: { position: number; text: string; order: number[] }[] = []
 
   public statement(position: number, text: string): void {
-    this.list.push({ position, text, order: [1, 0, this.list.length] })
+    this.list.push({ position, text, order: [STATEMENT, 0, this.list.length] })
   }
 
   public wrap(node: { start: number; end: number }, before: string, after: string): void {
     const span = node.end - node.start
-    this.list.push({ position: node.start, text: before, order: [2, -span, this.list.length] })
-    this.list.push({ position: node.end, text: after, order: [0, span, -this.list.length] })
+    this.list.push({
+      position: node.start,
+      text: before,
+      order: [OPENING, -span, this.list.length],
+    })
+    this.list.push({ position: node.end, text: after, order: [CLOSING, span, -this.list.length] })
   }
 
   public sorted(): [position: number, text: string][] {

@@ -615,7 +615,7 @@ export class TestModule extends SuiteImplementation {
    *
    * The functions that ran while the module ran: in its tests and their hooks, in the callbacks and hooks of its suites,
    * and while the module and its setup files were imported. If the worker does not isolate modules (`isolate: false`),
-   * it also has every function the worker ran before, since that code could leave state the module reads.
+   * it also includes every function the worker ran since its modules were last reset, since that code could leave state the module reads.
    * Only available if `experimental.recordExecutedFunctions` is enabled.
    */
   public executedFunctions(): ReadonlyArray<ExecutedFunction> {

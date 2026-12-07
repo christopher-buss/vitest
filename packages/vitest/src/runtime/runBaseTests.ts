@@ -65,6 +65,7 @@ export async function run(
         if (config.isolate) {
           moduleRunner.mocker?.reset()
           resetModules(workerState.evaluatedModules, true)
+          workerState.executedFunctionsRecorder?.resetModules()
         }
 
         workerState.filepath = file.filepath
