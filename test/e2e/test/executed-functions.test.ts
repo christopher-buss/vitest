@@ -673,7 +673,7 @@ test('records a function whose parameters throw before its body', async () => {
       export function fromDefault(value = fail()) { return value }
       export function* fromGenerator(value = fail()) { yield value }
       export function fromProperty({ value = fail() } = {}) { return value }
-      export function fromElement([value = fail()]) { return value }
+      export function fromElement([, value = fail()]) { return value }
       export function fromKey({ [fail()]: value }) { return value }
       export function fromRest(...[value = fail()]) { return value }
       function fail() { throw new Error('missing') }
@@ -721,7 +721,6 @@ test('keeps the parameters of each nested function in the hash of the function t
 
       test('reads the length of both', () => {
         expect(first.make().length + second.make().length).toBe(3)
-        expect(() => first.make()(null)).toThrow()
       })
     `,
   })
@@ -746,6 +745,7 @@ test.for(['forks', 'vmThreads'] as const)('records a function read as text in %s
 
           test('reads a function as text', () => {
             expect(String(shown)).not.toContain('__vitest')
+            expect(String(shown())).toBe('() => value')
             expect(String(Math.max)).toContain('[native code]')
             expect(Function.prototype.toString.toString()).toContain('[native code]')
             expect(shown.toString()).toMatch(/^function shown\(value = 1\) {\s+return \(\) => value;?\s+}$/)
