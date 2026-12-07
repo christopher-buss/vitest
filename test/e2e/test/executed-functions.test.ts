@@ -31,7 +31,12 @@ async function runWithExecutedFunctions(
       .filter((fn) => !file || fn.file === `<root>/${file}`)
       .map((fn) => `${fn.file.replace('<root>/', '')} ${fn.declaration}`)
       .sort()
-  return { ...result, records, declarations }
+  const identities = (name: string, file: string) =>
+    records[name]
+      .filter((fn) => fn.file === `<root>/${file}`)
+      .map((fn) => `${fn.declaration} ${fn.hash}`)
+      .sort()
+  return { ...result, records, declarations, identities }
 }
 
 test.for(['forks', 'threads', 'vmForks', 'vmThreads'] as const)(
@@ -254,7 +259,7 @@ const SUM = ts`
 `
 
 test('keys functions of a source-mapped module by their original source', async () => {
-  const { stderr, records } = await runWithExecutedFunctions({
+  const { stderr, identities } = await runWithExecutedFunctions({
     'plain.ts': SUM,
     'first.ts': instrumented(
       'first.ts',
@@ -281,24 +286,19 @@ test('keys functions of a source-mapped module by their original source', async 
   })
 
   expect(stderr).toBe('')
-  const functionsOf = (file: string) =>
-    records.sums
-      .filter((fn) => fn.file === `<root>/${file}`)
-      .map((fn) => `${fn.declaration} ${fn.hash}`)
-      .sort()
-  expect(functionsOf('plain.ts').map((fn) => fn.replace(/ \w+$/, ''))).toEqual([
+  expect(identities('sums', 'plain.ts').map((fn) => fn.replace(/ \w+$/, ''))).toEqual([
     '',
     'function sum#0',
     'function sum#0 > arrow #0',
   ])
-  expect(functionsOf('first.ts').filter((fn) => !fn.startsWith('function count#0 '))).toEqual(
-    functionsOf('plain.ts'),
-  )
-  expect(functionsOf('second.ts')).toEqual(functionsOf('first.ts'))
+  expect(
+    identities('sums', 'first.ts').filter((fn) => !fn.startsWith('function count#0 ')),
+  ).toEqual(identities('sums', 'plain.ts'))
+  expect(identities('sums', 'second.ts')).toEqual(identities('sums', 'first.ts'))
 })
 
 test('reads the original source from disk if the source map has no content', async () => {
-  const { stderr, records } = await runWithExecutedFunctions({
+  const { stderr, identities } = await runWithExecutedFunctions({
     'plain.ts': SUM,
     'original/sum.ts': SUM,
     'instrumented.ts': instrumented(
@@ -320,14 +320,9 @@ test('reads the original source from disk if the source map has no content', asy
   })
 
   expect(stderr).toBe('')
-  const functionsOf = (file: string) =>
-    records.sums
-      .filter((fn) => fn.file === `<root>/${file}`)
-      .map((fn) => `${fn.declaration} ${fn.hash}`)
-      .sort()
   expect(
-    functionsOf('instrumented.ts').filter((fn) => !fn.startsWith('function count#0 ')),
-  ).toEqual(functionsOf('plain.ts'))
+    identities('sums', 'instrumented.ts').filter((fn) => !fn.startsWith('function count#0 ')),
+  ).toEqual(identities('sums', 'plain.ts'))
 })
 
 test('keys functions by the evaluated code if the source map has several sources', async () => {

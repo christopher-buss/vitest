@@ -25,9 +25,7 @@ interface DeclaredFunction {
 interface FunctionNode {
   declaration: string
   node: any
-  parent: any
   owner: FunctionNode | undefined
-  children: FunctionNode[]
 }
 
 interface ParsedCode extends Code {
@@ -143,9 +141,9 @@ export class ExecutedFunctionsRecorder {
     }
   }
 
-  private originalSource(map: any, file: string): Promise<OriginalSource | undefined> {
+  private async originalSource(map: any, file: string): Promise<OriginalSource | undefined> {
     if (map.sources?.length !== 1) {
-      return Promise.resolve(undefined)
+      return undefined
     }
     const sourceFile = resolve(dirname(file), map.sourceRoot ?? '', map.sources[0])
     let text: string | undefined = map.sourcesContent?.[0] ?? undefined
@@ -153,7 +151,7 @@ export class ExecutedFunctionsRecorder {
       try {
         text = readFileSync(sourceFile, 'utf8')
       } catch {
-        return Promise.resolve(undefined)
+        return undefined
       }
     }
     const key = `${sourceFile}\0${text}`
@@ -338,9 +336,8 @@ function parseCode(text: string): ParsedCode {
     const declaration = `${scope.path ? `${scope.path} > ` : ''}${label}#${ordinal}`
     let owner = scope.owner
     if (!isClass(node)) {
-      const fn: FunctionNode = { declaration, node, parent, owner, children: [] }
+      const fn: FunctionNode = { declaration, node, owner }
       functions.push(fn)
-      owner?.children.push(fn)
       owner = fn
     }
     visitChildren(node, { path: declaration, siblings: new Map(), owner })
@@ -465,36 +462,28 @@ function isExportGetter(node: any, parent: any) {
   )
 }
 
-function hashFunction({
-  code: { text, comments },
-  start,
-  end,
-  children,
-}: DeclaredFunction): string {
+function hashFunction(fn: DeclaredFunction): string {
+  const { text: source, comments } = fn.code
   const replacements: [start: number, end: number, text: string][] = [
-    ...children.map((child): [number, number, string] => [
-      child.start,
-      child.end,
-      `\0${child.declaration}\0`,
+    ...fn.children.map(({ start, end, declaration }): [number, number, string] => [
+      start,
+      end,
+      `\0${declaration}\0`,
     ]),
     ...comments
-      .filter(([commentStart, commentEnd]) => commentStart >= start && commentEnd <= end)
-      .map(([commentStart, commentEnd]): [number, number, string] => [
-        commentStart,
-        commentEnd,
-        '',
-      ]),
+      .filter(([start, end]) => start >= fn.start && end <= fn.end)
+      .map(([start, end]): [number, number, string] => [start, end, '']),
   ].sort((a, b) => a[0] - b[0])
-  let hashed = ''
-  let position = start
-  for (const [replacedStart, replacedEnd, replacement] of replacements) {
-    if (replacedStart >= position) {
-      hashed += `${text.slice(position, replacedStart)}${replacement}`
-      position = replacedEnd
+  let text = ''
+  let position = fn.start
+  for (const [start, end, replacement] of replacements) {
+    if (start >= position) {
+      text += `${source.slice(position, start)}${replacement}`
+      position = end
     }
   }
-  hashed += text.slice(position, end)
-  return hash('sha1', hashed, 'hex')
+  text += source.slice(position, fn.end)
+  return hash('sha1', text, 'hex')
 }
 
 function shiftSourceMap(
