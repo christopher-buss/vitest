@@ -24,6 +24,7 @@ interface DeclaredFunction {
   end: number
   children: DeclaredFunction[]
   code: Code
+  metadata?: string[]
   hash?: string
 }
 
@@ -36,10 +37,12 @@ interface FunctionNode {
 interface ParsedCode extends Code {
   parsed: boolean
   functions: FunctionNode[]
+  metadata: { text: string; owner: FunctionNode | undefined }[]
 }
 
 interface OriginalSource {
   declarations: DeclaredFunction[]
+  parents: number[]
   ownerAt: (position: string) => number | undefined
   startingAfter: (position: string) => number | undefined
 }
@@ -140,6 +143,17 @@ export class ExecutedFunctionsRecorder {
     const slots = original && slotsInOriginal(evaluated, new TraceMap(map), original)
     const declarations = slots ? [...original.declarations] : declarationsOf(evaluated)
     if (slots) {
+      for (const { text, owner } of evaluated.metadata) {
+        const slot = owner ? slots[evaluated.functions.indexOf(owner)] : 0
+        if (slot !== -1) {
+          const declared = declarations[slot]
+          declarations[slot] = {
+            ...declared,
+            metadata: [...(declared.metadata ?? []), text],
+            hash: undefined,
+          }
+        }
+      }
       const evaluatedDeclarations = declarationsOf(evaluated)
       slots.forEach((slot, index) => {
         if (slot === -1) {
@@ -240,6 +254,7 @@ function originalSourceOf(erased: { code: string; map: any }): OriginalSource | 
   }
   return {
     declarations: declarationsOf(code),
+    parents: [-1, ...code.functions.map((fn) => functions.indexOf(fn.owner))],
     ownerAt(position) {
       const owner = owners.get(position)
       if (owner !== undefined) {
@@ -275,7 +290,10 @@ function slotsInOriginal(
     }
     const index = evaluated.functions.indexOf(fn)
     const owner = original.ownerAt(position)
-    if (slots[index] === -1 && owner !== undefined) {
+    if (
+      owner !== undefined &&
+      (slots[index] === -1 || isNestedIn(owner, slots[index], original.parents))
+    ) {
       slots[index] = owner
     }
   }
@@ -293,7 +311,26 @@ function slotsInOriginal(
     }
     slots[index] = owner
   }
+  for (const [index, fn] of evaluated.functions.entries()) {
+    let parent = fn.owner
+    while (parent && slots[evaluated.functions.indexOf(parent)] === -1) {
+      parent = parent.owner
+    }
+    const parentSlot = parent ? slots[evaluated.functions.indexOf(parent)] : 0
+    if (slots[index] !== -1 && !isNestedIn(slots[index], parentSlot, original.parents)) {
+      return undefined
+    }
+  }
   return slots
+}
+
+function isNestedIn(slot: number, ancestor: number, parents: number[]): boolean {
+  for (let parent = parents[slot]; parent !== -1; parent = parents[parent]) {
+    if (parent === ancestor) {
+      return true
+    }
+  }
+  return false
 }
 
 function innermostAt(functions: FunctionNode[], offset: number): FunctionNode | undefined {
@@ -343,6 +380,7 @@ function lineAt(lineStarts: number[], offset: number): number {
 function parseCode(text: string): ParsedCode {
   const comments: [start: number, end: number][] = []
   const functions: FunctionNode[] = []
+  const metadata: ParsedCode['metadata'] = []
   let program: any
   try {
     program = parse(text, {
@@ -354,7 +392,7 @@ function parseCode(text: string): ParsedCode {
       onComment: (_block, _text, start, end) => comments.push([start, end]),
     })
   } catch {
-    return { text, comments, functions, parsed: false }
+    return { text, comments, functions, metadata, parsed: false }
   }
 
   interface Scope {
@@ -364,6 +402,10 @@ function parseCode(text: string): ParsedCode {
   }
 
   function enter(node: any, parent: any, scope: Scope) {
+    if (isDecoratorMetadata(node)) {
+      const value = node.arguments[1]
+      metadata.push({ text: text.slice(value.start, value.end), owner: scope.owner })
+    }
     const label = declarationLabel(node, parent)
     if (label === undefined) {
       visitChildren(node, scope)
@@ -400,7 +442,7 @@ function parseCode(text: string): ParsedCode {
   }
 
   visitChildren(program, { path: '', siblings: new Map(), owner: undefined })
-  return { text, comments, functions, parsed: true }
+  return { text, comments, functions, metadata, parsed: true }
 }
 
 function declarationsOf(code: ParsedCode): DeclaredFunction[] {
@@ -510,6 +552,16 @@ function isNode(value: unknown): value is { type: string } {
   return value != null && typeof (value as any).type === 'string'
 }
 
+function isDecoratorMetadata(node: any) {
+  return (
+    node.type === 'CallExpression' &&
+    node.arguments.length === 2 &&
+    node.arguments[0].type === 'Literal' &&
+    typeof node.arguments[0].value === 'string' &&
+    node.arguments[0].value.startsWith('design:')
+  )
+}
+
 function isClass(node: any) {
   return node.type === 'ClassDeclaration' || node.type === 'ClassExpression'
 }
@@ -604,6 +656,9 @@ function hashFunction(fn: DeclaredFunction): string {
     }
   }
   text += source.slice(position, fn.end)
+  for (const value of fn.metadata ?? []) {
+    text += `\0${value}`
+  }
   return hash('sha1', text, 'hex')
 }
 

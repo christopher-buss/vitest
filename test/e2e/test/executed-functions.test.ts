@@ -932,3 +932,106 @@ test('lists only the modules each test module evaluated in a shared worker', asy
   expect(helpers('c.test.ts')).toEqual(['third.ts ', 'third.ts function third#0'])
   expect(helpers('d.test.ts')).toEqual(['fourth.ts ', 'fourth.ts function fourth#0'])
 })
+
+test('records a change to a function that its source map places on another function', async () => {
+  const outer = (step: number) => `export function outer(value) { return value + ${step} }`
+  const lineStartMap = (code: string) => {
+    const map = {
+      version: 3,
+      sources: ['sparse.js'],
+      sourcesContent: [code],
+      mappings: 'AAAA',
+      names: [],
+    }
+    return `${code}\n//# sourceMappingURL=data:application/json;base64,${Buffer.from(JSON.stringify(map)).toString('base64')}`
+  }
+  const result = await runWithExecutedFunctions({
+    'sparse.js': lineStartMap(outer(1)),
+    'basic.test.ts': ts`
+      import { writeFileSync } from 'node:fs'
+      import { expect, test } from 'vitest'
+
+      const first = await import('./sparse.js')
+      writeFileSync(new URL('./sparse.js', import.meta.url), ${JSON.stringify(lineStartMap(outer(2)))})
+      const second = await import('./sparse.js?second')
+
+      test('calls both', () => {
+        expect(first.outer(1) + second.outer(1)).toBe(5)
+      })
+    `,
+  })
+
+  expect(result.stderr).toBe('')
+  const hashes = result.records['calls both']
+    .filter((fn) => fn.file === '<root>/sparse.js' && fn.declaration === 'function outer#0')
+    .map((fn) => fn.hash)
+  expect(new Set(hashes).size).toBe(2)
+})
+
+test('keeps decorator metadata of the evaluated code in the hash', async () => {
+  const box = (type: string) =>
+    `function track(target: object, key: string) {}\nexport class Box {\n  @track size: number = 0\n  @track resize(by: ${type}): void {}\n}\n`
+  const result = await runWithExecutedFunctions(
+    {
+      'tsconfig.json': JSON.stringify({ compilerOptions: { experimentalDecorators: true } }),
+      'box.ts': box('number'),
+      'basic.test.ts': ts`
+      import { writeFileSync } from 'node:fs'
+      import { expect, test } from 'vitest'
+
+      const first = await import('./box.ts')
+      writeFileSync(new URL('./box.ts', import.meta.url), ${JSON.stringify(box('string'))})
+      const second = await import('./box.ts?second')
+
+      test('creates both', () => {
+        expect(new first.Box().size + new second.Box().size).toBe(0)
+      })
+    `,
+    },
+    {
+      $viteConfig: { oxc: { decorator: { legacy: true, emitDecoratorMetadata: true } } },
+    },
+  )
+
+  expect(result.stderr).toBe('')
+  const hashes = result.records['creates both']
+    .filter((fn) => fn.file === '<root>/box.ts' && fn.declaration === '')
+    .map((fn) => fn.hash)
+  expect(hashes).toHaveLength(2)
+})
+
+test('matches a decorated method to its original method', async () => {
+  const box = ts`
+    function track(target: object, key: string) {}
+    export class Box {
+      @track resize(by: number): number { return by }
+    }
+  `
+  const { stderr, identities } = await runWithExecutedFunctions(
+    {
+      'tsconfig.json': JSON.stringify({ compilerOptions: { experimentalDecorators: true } }),
+      'plain.ts': box,
+      'instrumented.ts': instrumented(
+        'instrumented.ts',
+        box,
+        `function count(id: string) { return id }\n`,
+        `count('1');`,
+      ),
+      'basic.test.ts': ts`
+        import { expect, test } from 'vitest'
+        import { Box as Plain } from './plain'
+        import { Box as Instrumented } from './instrumented'
+
+        test('resizes', () => {
+          expect(new Plain().resize(1) + new Instrumented().resize(1)).toBe(2)
+        })
+      `,
+    },
+    { $viteConfig: { oxc: { decorator: { legacy: true } } } },
+  )
+
+  expect(stderr).toBe('')
+  expect(
+    identities('resizes', 'instrumented.ts').filter((fn) => !fn.startsWith('function count#0 ')),
+  ).toEqual(identities('resizes', 'plain.ts'))
+})
