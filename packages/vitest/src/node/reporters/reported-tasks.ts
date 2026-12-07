@@ -273,11 +273,14 @@ export class TestCase extends ReportedTaskImplementation {
       }
     }
     add(this.task.result?.executedFunctions)
-    let suite: RunnerTestSuite | undefined = this.task.suite ?? this.task.file
-    while (suite) {
-      add(suite.executedFunctions)
-      add(suite.result?.executedFunctions)
-      suite = suite.suite ?? (suite === suite.file ? undefined : suite.file)
+    let parent = this.parent
+    while (true) {
+      add(parent.task.executedFunctions)
+      add(parent.task.result?.executedFunctions)
+      if (parent.type === 'module') {
+        break
+      }
+      parent = parent.parent
     }
     return [...functions.values()]
   }

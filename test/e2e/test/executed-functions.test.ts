@@ -154,6 +154,7 @@ test('records the hooks and suite callbacks of each test, not of other suites', 
       export const fromBeforeEach = () => 4
       export const fromOtherTest = () => 5
       export const fromAfterAll = () => 6
+      export const fromLastAfterAll = () => 7
     `,
     'basic.test.ts': ts`
       import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'vitest'
@@ -180,6 +181,9 @@ test('records the hooks and suite callbacks of each test, not of other suites', 
 
       describe('second', () => {
         helpers.fromSecondSuite()
+        afterAll(() => {
+          helpers.fromLastAfterAll()
+        })
         test('test', () => {
           expect(1).toBe(1)
         })
@@ -200,6 +204,7 @@ test('records the hooks and suite callbacks of each test, not of other suites', 
   expect(declarations('second > test', 'helpers.ts')).toMatchInlineSnapshot(`
     [
       "helpers.ts ",
+      "helpers.ts arrow fromLastAfterAll#0",
       "helpers.ts arrow fromSecondSuite#0",
     ]
   `)
@@ -211,16 +216,16 @@ test('keeps stack trace locations in recorded modules', async () => {
       'basic.test.ts': ts`
         import { expect, inject, test } from 'vitest'
 
-        const fail = (value: number) => () => {throw new Error('failed with ' + value)}
+        const create = (value: number) => () => new Error('failed with ' + value)
 
         test('throws', () => {
           let stack = ''
-          try { fail(1)() } catch (error: any) { stack = error.stack }
+          stack = create(1)().stack!
           expect(stack.split('\n')[1].match(/basic\.test\.ts:(\d+:\d+)/)?.[1]).toBe(inject('location'))
         })
       `,
     },
-    { provide: { location: '4:54' } },
+    { provide: { location: '4:49' } },
   )
 
   expect(result.stderr).toBe('')
@@ -331,4 +336,44 @@ test('records nothing without the option', async () => {
 
   expect(stderr).toBe('')
   expect(records).toEqual([[]])
+})
+
+test('records modules that cannot be instrumented as a whole', async () => {
+  const { stderr, declarations } = await runWithExecutedFunctions(
+    {
+      'groups.js': ts`
+        export function matches(value) {
+          return /(?<a>x)|(?<a>y)/.test(value)
+        }
+      `,
+      'note.js': ts`// only a comment`,
+      'setup.js': ts`
+        import { setup } from './setup-helper.js'
+        setup()
+      `,
+      'setup-helper.js': ts`export function setup() {}`,
+      'basic.test.ts': ts`
+        import { expect, test } from 'vitest'
+        import { matches } from './groups.js'
+        import './note.js'
+
+        test('calls a function of each', () => {
+          expect(matches('y')).toBe(true)
+        })
+      `,
+    },
+    { setupFiles: ['./setup.js'] },
+  )
+
+  expect(stderr).toBe('')
+  expect(declarations('calls a function of each').filter((fn) => !fn.startsWith('basic.test.ts')))
+    .toMatchInlineSnapshot(`
+    [
+      "groups.js ",
+      "note.js ",
+      "setup-helper.js ",
+      "setup-helper.js function setup#0",
+      "setup.js ",
+    ]
+  `)
 })

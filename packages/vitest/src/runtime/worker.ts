@@ -1,5 +1,6 @@
 import type { ContextRPC, WorkerGlobalState } from '../types/worker'
 import type { Traces } from '../utils/traces'
+import type { ExecutedFunctionsRecorder } from './executed-functions'
 import type { VitestWorker } from './workers/types'
 import { createStackString, parseStacktrace } from '@vitest/utils/source-map'
 import { getCurrentContext } from './current-context'
@@ -39,6 +40,12 @@ async function execute(
       )
     })
 
+    let executedFunctionsRecorder: ExecutedFunctionsRecorder | undefined
+    if (ctx.config.experimental.recordExecutedFunctions) {
+      const { ExecutedFunctionsRecorder } = await import('./executed-functions')
+      executedFunctionsRecorder = new ExecutedFunctionsRecorder()
+    }
+
     const state = {
       ctx,
       // here we create a new one, workers can reassign this if they need to keep it non-isolated
@@ -67,9 +74,7 @@ async function execute(
         ctx.config.benchmark.enabled && !ctx.config.benchmark.suppressExportGetterWarnings
           ? new GetterTracker()
           : undefined,
-      executedFunctions: ctx.config.experimental.recordExecutedFunctions
-        ? new (await import('./executed-functions')).ExecutedFunctionsRecorder()
-        : undefined,
+      executedFunctionsRecorder,
     } satisfies WorkerGlobalState
 
     const methodName = method === 'collect' ? 'collectTests' : 'runTests'

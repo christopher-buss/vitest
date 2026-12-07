@@ -513,7 +513,8 @@ export function resolveTestConfig(
   if (
     resolved.coverage.enabled &&
     resolved.coverage.provider === 'v8' &&
-    resolved.experimental?.recordExecutedFunctions
+    resolved.experimental?.recordExecutedFunctions &&
+    !resolved.browser.enabled
   ) {
     throw new Error(
       `"V8" coverage provider is not compatible with "experimental.recordExecutedFunctions". Please, disable "recordExecutedFunctions" or switch to "istanbul" coverage provider.`,

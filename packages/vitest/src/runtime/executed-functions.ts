@@ -1,6 +1,6 @@
 import type { ExecutedFunction } from './runner/types'
-import { createHash } from 'node:crypto'
-import { decodedMappings, TraceMap } from '@jridgewell/trace-mapping'
+import { hash } from 'node:crypto'
+import { decodedMappings, encodedMappings, TraceMap } from '@jridgewell/trace-mapping'
 import { DecodedMap } from '@vitest/utils/source-map'
 import { parse } from 'acorn'
 
@@ -35,17 +35,14 @@ interface ProbedEvaluation {
 }
 
 export class ExecutedFunctionsRecorder {
-  private modules = new Map<string, ProbedModule | null>()
+  private modules = new Map<string, ProbedModule>()
   private evaluations: Evaluation[] = []
 
-  public probe(code: string, file: string): ProbedEvaluation | undefined {
+  public probe(code: string, file: string): ProbedEvaluation {
     let module = this.modules.get(code)
-    if (module === undefined) {
+    if (!module) {
       module = probeModule(code)
       this.modules.set(code, module)
-    }
-    if (!module) {
-      return
     }
     const marks = new Uint8Array(module.functions.length)
     this.evaluations.push({ file, module, marks })
@@ -75,7 +72,16 @@ export class ExecutedFunctionsRecorder {
   }
 }
 
-function probeModule(source: string): ProbedModule | null {
+function probeModule(source: string): ProbedModule {
+  const moduleScope: DeclaredFunction = {
+    declaration: '',
+    start: 0,
+    end: source.length,
+    children: [],
+  }
+  const functions = [moduleScope]
+  const edits: [position: number, text: string][] = [[0, `${mark(0)};`]]
+
   let program: any
   try {
     program = parse(source, {
@@ -86,20 +92,8 @@ function probeModule(source: string): ProbedModule | null {
       allowHashBang: true,
     })
   } catch {
-    return null
+    program = { body: [] }
   }
-
-  const moduleScope: DeclaredFunction = {
-    declaration: '',
-    start: 0,
-    end: source.length,
-    children: [],
-  }
-  const functions = [moduleScope]
-  const edits: [position: number, text: string][] = []
-  const mark = (index: number) => `${MARKS}[${index}]=1`
-
-  edits.push([bodyStart(program.body, program.body[0]?.start ?? source.length), `${mark(0)};`])
 
   interface Scope {
     path: string
@@ -126,7 +120,7 @@ function probeModule(source: string): ProbedModule | null {
       owner.children.push(fn)
       owner = fn
       if (node.body.type === 'BlockStatement') {
-        edits.push([bodyStart(node.body.body, node.body.start + 1), `${mark(index)};`])
+        edits.push([node.body.start + 1, `${mark(index)};`])
       } else {
         edits.push([node.body.start, `(${mark(index)},`])
         edits.push([node.body.end, ')'])
@@ -169,23 +163,16 @@ function probeModule(source: string): ProbedModule | null {
   }
 }
 
+function mark(index: number) {
+  return `${MARKS}[${index}]=1`
+}
+
 function isNode(value: unknown): value is { type: string } {
   return value != null && typeof (value as any).type === 'string'
 }
 
 function isClass(node: any) {
   return node.type === 'ClassDeclaration' || node.type === 'ClassExpression'
-}
-
-function bodyStart(statements: any[], start: number): number {
-  let position = start
-  for (const statement of statements) {
-    if (statement.type !== 'ExpressionStatement' || statement.directive === undefined) {
-      break
-    }
-    position = statement.end
-  }
-  return position
 }
 
 function declarationLabel(node: any, parent: any): string | undefined {
@@ -253,15 +240,14 @@ function isExportGetter(node: any, parent: any) {
 }
 
 function hashFunction(source: string, fn: DeclaredFunction): string {
-  const hash = createHash('sha1')
+  let text = ''
   let position = fn.start
   for (const child of fn.children.toSorted((a, b) => a.start - b.start)) {
-    hash.update(source.slice(position, child.start))
-    hash.update(`\0${child.declaration}\0`)
+    text += `${source.slice(position, child.start)}\0${child.declaration}\0`
     position = child.end
   }
-  hash.update(source.slice(position, fn.end))
-  return hash.digest('base64url')
+  text += source.slice(position, fn.end)
+  return hash('sha1', text, 'hex')
 }
 
 function shiftSourceMap(
@@ -298,7 +284,6 @@ function shiftSourceMap(
       }
     }
   }
-  const decoded = new DecodedMap(map, file)
-  decoded._decoded = lines
-  return decoded
+  const mappings = encodedMappings(new TraceMap({ ...map, mappings: lines }))
+  return new DecodedMap({ ...map, mappings }, file)
 }

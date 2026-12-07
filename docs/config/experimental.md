@@ -405,7 +405,7 @@ export default defineConfig({
 })
 ```
 
-Vitest adds a probe to every function of every module that it evaluates. A test's record contains the functions that ran:
+Vitest instruments every function of every module that it evaluates. A test's record contains the functions that ran in all of its retries and repeats:
 
 - in the test and its `beforeEach`, `afterEach` and `aroundEach` hooks
 - in the callbacks and the `beforeAll`, `afterAll` and `aroundAll` hooks of its suites, but not of other suites
@@ -413,17 +413,19 @@ Vitest adds a probe to every function of every module that it evaluates. A test'
 
 Each function is described by its `file`, its `declaration` and a `hash` of its code:
 
-- The declaration lists the enclosing classes and functions and the function itself, from the outermost, such as `class Store#0 > method get#0`. The number counts the earlier siblings with the same kind and name, so two functions with the same code have different declarations. The module scope has an empty declaration.
+- The declaration lists the enclosing classes and functions and the function itself, from the outermost, such as `class Store#0 > method get#0`. The number counts the earlier siblings with the same kind and name, so two functions with the same code have different declarations. The top-level code of a module has an empty declaration.
 - The hash covers the code of the function after Vite transformed it. The code of each nested function is replaced by its declaration, so a change inside a nested function changes only the nested function's hash.
+
+If Vitest cannot parse a module, the module is recorded as a whole: its top-level entry covers all of its code, and its functions are not recorded separately.
 
 A function keeps the hash of the code it was created from. If a module is evaluated again with new code, functions created by the first evaluation still report the old hash.
 
 ::: warning
 Functions are recorded in the order they run. Work that a test starts and does not wait for, and [concurrent](/api/test#test-concurrent) tests, can add functions to the record of another test.
 
-If [`isolate`](/config/isolate) is disabled, a module that a previous test file already evaluated is not evaluated again, so its module scope is not recorded for the next test file.
+If [`isolate`](/config/isolate) is disabled, a module that a previous test file already evaluated is not evaluated again, so its top-level code is not recorded for the next test file.
 
-Externalized modules have no probes, so their functions are not recorded. This option has no effect in browser mode or if [`experimental.viteModuleRunner`](#experimental-vitemodulerunner) is disabled, and it cannot be used with the `v8` [coverage provider](/config/coverage#coverage-provider).
+Externalized modules are not instrumented, so their functions are not recorded. This option has no effect in browser mode or if [`experimental.viteModuleRunner`](#experimental-vitemodulerunner) is disabled, and it cannot be used with the `v8` [coverage provider](/config/coverage#coverage-provider).
 :::
 
 ## experimental.traceTimeline <Version type="experimental">5.1.0</Version> {#experimental-tracetimeline}

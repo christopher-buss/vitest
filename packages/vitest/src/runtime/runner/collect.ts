@@ -77,7 +77,10 @@ export async function collectTests(
         const collectStart = now()
 
         await runner.importFile(filepath, 'collect')
-        file.executedFunctions = runner.takeExecutedFunctions?.()
+        const executedFunctions = runner.takeExecutedFunctions?.()
+        if (executedFunctions) {
+          file.executedFunctions = executedFunctions
+        }
 
         const durations = runner.getImportDurations?.()
         if (durations) {

@@ -62,7 +62,7 @@ export interface VitestModuleEvaluatorOptions {
   compiledFunctionArgumentsNames?: string[]
   compiledFunctionArgumentsValues?: unknown[]
   getterTracker?: GetterTracker
-  executedFunctions?: ExecutedFunctionsRecorder
+  executedFunctionsRecorder?: ExecutedFunctionsRecorder
   /**
    * @internal
    */
@@ -393,7 +393,7 @@ export class VitestModuleEvaluator implements ModuleEvaluator {
       argumentsValues.push(...this.compiledFunctionArgumentsValues)
     }
 
-    const probed = this.options.executedFunctions?.probe(code, module.file)
+    const probed = this.options.executedFunctionsRecorder?.probe(code, module.file)
     if (probed) {
       code = probed.code
       argumentsList.push(probed.argumentName)

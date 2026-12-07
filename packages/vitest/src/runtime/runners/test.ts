@@ -49,6 +49,8 @@ export class TestRunner implements VitestTestRunner {
   // tests with `fakeRandom: false` can run at the same time, so the fake comes back after the last
   private realRandomTests = 0
   private restoresFakeRandom = false
+  private executedFunctions = new WeakMap<Task, ExecutedFunction[]>()
+  private executedFunctionsTask: Task | undefined
 
   public pool: string = this.workerState.ctx.pool
   /**
@@ -106,6 +108,11 @@ export class TestRunner implements VitestTestRunner {
       suite.result!.heap = process.memoryUsage().heapUsed
     }
 
+    if (this.workerState.executedFunctionsRecorder) {
+      this.recordExecutedFunctions('filepath' in suite ? undefined : suite.suite || suite.file)
+      suite.result!.executedFunctions = this.executedFunctions.get(suite)
+    }
+
     if (suite.mode !== 'skip' && 'filepath' in suite) {
       // mark snapshots in skipped tests as not obsolete
       for (const test of getTests(suite)) {
@@ -143,6 +150,11 @@ export class TestRunner implements VitestTestRunner {
       test.result!.heap = process.memoryUsage().heapUsed
     }
 
+    if (this.workerState.executedFunctionsRecorder) {
+      this.recordExecutedFunctions(test.suite || test.file)
+      test.result!.executedFunctions = this.executedFunctions.get(test)
+    }
+
     this.workerState.current = test.suite || test.file
   }
 
@@ -166,6 +178,7 @@ export class TestRunner implements VitestTestRunner {
     }
 
     this.workerState.current = test
+    this.recordExecutedFunctions(test)
   }
 
   async onBeforeRunSuite(suite: Suite): Promise<void> {
@@ -179,6 +192,9 @@ export class TestRunner implements VitestTestRunner {
     }
 
     this.workerState.current = suite
+    if (suite.mode === 'run' || suite.mode === 'queued') {
+      this.recordExecutedFunctions(suite)
+    }
   }
 
   onBeforeTryTask(test: Task, options: TestTryOptions): void {
@@ -340,7 +356,16 @@ export class TestRunner implements VitestTestRunner {
   }
 
   takeExecutedFunctions(): ExecutedFunction[] | undefined {
-    return this.workerState.executedFunctions?.take()
+    return this.workerState.executedFunctionsRecorder?.take()
+  }
+
+  private recordExecutedFunctions(next: Task | undefined): void {
+    const functions = this.takeExecutedFunctions()
+    const task = this.executedFunctionsTask
+    if (functions?.length && task) {
+      this.executedFunctions.set(task, [...(this.executedFunctions.get(task) ?? []), ...functions])
+    }
+    this.executedFunctionsTask = next
   }
 
   trace = <T>(name: string, attributes: Record<string, any> | (() => T), cb?: () => T): T => {

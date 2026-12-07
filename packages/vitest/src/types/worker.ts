@@ -96,7 +96,7 @@ export interface WorkerGlobalState {
    */
   dependencies?: Set<string>
   getterTracker?: GetterTracker
-  executedFunctions?: ExecutedFunctionsRecorder
+  executedFunctionsRecorder?: ExecutedFunctionsRecorder
   onCancel: (listener: (reason: CancelReason) => unknown) => () => void
   onCleanup: (listener: () => unknown) => void
   providedContext: Record<string, any>
