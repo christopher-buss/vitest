@@ -1075,6 +1075,13 @@ Provider for detecting changed files: `git`, `mtime` (requires `experimental.rec
 
 Record the modules loaded by every test file in the cache and use the records with `--changed` and `--related` instead of the static module graph. A test file without a record always runs. (default: `false`)
 
+### experimental.recordExecutedFunctions
+
+- **CLI:** `--experimental.recordExecutedFunctions`
+- **Config:** [experimental.recordExecutedFunctions](/config/experimental#experimental-recordexecutedfunctions)
+
+Record the functions that every test runs. The records are available through `testCase.executedFunctions()`. This has no effect in browser mode. (default: `false`)
+
 ### experimental.preParse
 
 - **CLI:** `--experimental.preParse`

@@ -1,6 +1,7 @@
 import type { BirpcReturn } from 'birpc'
 import type { EvaluatedModules } from 'vite/module-runner'
 import type { SerializedConfig } from '../runtime/config'
+import type { ExecutedFunctionsRecorder } from '../runtime/executed-functions'
 import type { GetterTracker } from '../runtime/getter-tracker'
 import type { CurrentContextStore } from '../runtime/runner/test-state'
 import type { CancelReason, FileSpecification, Task, Test } from '../runtime/runner/types'
@@ -95,6 +96,7 @@ export interface WorkerGlobalState {
    */
   dependencies?: Set<string>
   getterTracker?: GetterTracker
+  executedFunctions?: ExecutedFunctionsRecorder
   onCancel: (listener: (reason: CancelReason) => unknown) => () => void
   onCleanup: (listener: () => unknown) => void
   providedContext: Record<string, any>

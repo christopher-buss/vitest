@@ -54,6 +54,7 @@ export async function collectTests(
         validateTags(runner.config, fileTags)
 
         runner.onCollectStart?.(file)
+        runner.takeExecutedFunctions?.()
 
         clearCollectorContext(file, runner)
 
@@ -76,6 +77,7 @@ export async function collectTests(
         const collectStart = now()
 
         await runner.importFile(filepath, 'collect')
+        file.executedFunctions = runner.takeExecutedFunctions?.()
 
         const durations = runner.getImportDurations?.()
         if (durations) {

@@ -1095,6 +1095,18 @@ export interface InlineConfig {
     recordDependencies?: boolean
 
     /**
+     * Record the functions that every test runs. Each test's record holds the functions
+     * that ran in the test, its hooks, its suites' callbacks and hooks, and the import of
+     * its test file and setup files.
+     *
+     * The records are available through `testCase.executedFunctions()`.
+     *
+     * This has no effect in browser mode or without the module runner.
+     * @default false
+     */
+    recordExecutedFunctions?: boolean
+
+    /**
      * Parse test specifications before running them.
      * This will apply `.only` flag and test name pattern across all files without running them.
      */

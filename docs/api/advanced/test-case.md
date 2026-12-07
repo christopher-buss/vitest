@@ -374,6 +374,20 @@ function artifacts(): ReadonlyArray<TestArtifact>
 
 [Test artifacts](/api/advanced/artifacts) recorded via the `recordArtifact` API during the test execution.
 
+## executedFunctions <Version type="experimental">5.2.0</Version> <Experimental /> {#executedfunctions}
+
+```ts
+function executedFunctions(): ReadonlyArray<ExecutedFunction>
+
+interface ExecutedFunction {
+  file: string
+  declaration: string
+  hash: string
+}
+```
+
+The functions that ran in the test, if [`experimental.recordExecutedFunctions`](/config/experimental#experimental-recordexecutedfunctions) is enabled. See the option for what the list contains.
+
 ## toTestSpecification <Version>4.1.0</Version> {#totestspecification}
 
 ```ts

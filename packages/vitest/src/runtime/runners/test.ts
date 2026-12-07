@@ -6,6 +6,7 @@ import type { SerializedConfig } from '../config'
 import type { TestModuleRunner } from '../moduleRunner/testModuleRunner'
 import type {
   CancelReason,
+  ExecutedFunction,
   File,
   ImportDuration,
   Suite,
@@ -336,6 +337,10 @@ export class TestRunner implements VitestTestRunner {
 
   getModuleFetchDuration(): number {
     return this.workerState.durations.fetch
+  }
+
+  takeExecutedFunctions(): ExecutedFunction[] | undefined {
+    return this.workerState.executedFunctions?.take()
   }
 
   trace = <T>(name: string, attributes: Record<string, any> | (() => T), cb?: () => T): T => {

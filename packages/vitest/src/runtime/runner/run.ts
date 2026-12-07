@@ -536,6 +536,17 @@ function throttle<T extends (...args: any[]) => void>(fn: T, ms: number): T {
 // throttle based on summary reporter's DURATION_UPDATE_INTERVAL_MS
 const sendTasksUpdateThrottled = throttle(sendTasksUpdate, 100)
 
+let executedFunctionsTask: Task | undefined
+
+function recordExecutedFunctions(runner: VitestRunner, next: Task | undefined): void {
+  const functions = runner.takeExecutedFunctions?.()
+  const result = executedFunctionsTask?.result
+  if (functions?.length && result) {
+    result.executedFunctions = [...(result.executedFunctions ?? []), ...functions]
+  }
+  executedFunctionsTask = next
+}
+
 function updateTask(event: TaskUpdateEvent, task: Task, runner: VitestRunner): void {
   eventsPacks.push([task.id, event, undefined])
   packs.set(task.id, [task.result, task.meta])
@@ -620,6 +631,7 @@ async function runTest(test: Test, runner: VitestRunner): Promise<void> {
     attempts: [],
   }
   updateTask('test-prepare', test, runner)
+  recordExecutedFunctions(runner, test)
 
   const cleanupRunningTest = addRunningTest(test)
   setCurrentTest(test)
@@ -885,6 +897,8 @@ async function runTest(test: Test, runner: VitestRunner): Promise<void> {
     }
   }
 
+  recordExecutedFunctions(runner, suite)
+
   // the test is skipped only if every repeat is skipped, or if the run was cancelled
   if (!hasFailedRepeat && (cancelled || !hasPassedRepeat)) {
     test.mode = 'skip'
@@ -998,6 +1012,7 @@ async function runSuite(suite: Suite, runner: VitestRunner): Promise<void> {
 
     updateTask('suite-finished', suite, runner)
   } else {
+    recordExecutedFunctions(runner, suite)
     let suiteRan = false
 
     try {
@@ -1082,6 +1097,8 @@ async function runSuite(suite: Suite, runner: VitestRunner): Promise<void> {
     }
 
     suite.result.duration = now() - start
+
+    recordExecutedFunctions(runner, suite.suite ?? (suite.file === suite ? undefined : suite.file))
 
     await runner.onAfterRunSuite?.(suite)
 

@@ -136,6 +136,7 @@ export function startVitestModuleRunner(options: ContextModuleRunnerOptions): Vi
         getCurrentTestFilepath: () => state().filepath,
         getEnvironmentName: environment,
         getterTracker: state().getterTracker,
+        executedFunctions: state().executedFunctions,
       },
       vm,
     )

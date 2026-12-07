@@ -67,6 +67,9 @@ async function execute(
         ctx.config.benchmark.enabled && !ctx.config.benchmark.suppressExportGetterWarnings
           ? new GetterTracker()
           : undefined,
+      executedFunctions: ctx.config.experimental.recordExecutedFunctions
+        ? new (await import('./executed-functions')).ExecutedFunctionsRecorder()
+        : undefined,
     } satisfies WorkerGlobalState
 
     const methodName = method === 'collect' ? 'collectTests' : 'runTests'

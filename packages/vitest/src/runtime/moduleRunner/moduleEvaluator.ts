@@ -6,6 +6,7 @@ import type {
   ModuleRunnerImportMeta,
 } from 'vite/module-runner'
 import type { VitestFetchResult } from '../../types/general'
+import type { ExecutedFunctionsRecorder } from '../executed-functions'
 import type { GetterTracker } from '../getter-tracker'
 import type { VitestEvaluatedModules } from './evaluatedModules'
 import type { ModuleExecutionInfo } from './moduleDebug'
@@ -61,6 +62,7 @@ export interface VitestModuleEvaluatorOptions {
   compiledFunctionArgumentsNames?: string[]
   compiledFunctionArgumentsValues?: unknown[]
   getterTracker?: GetterTracker
+  executedFunctions?: ExecutedFunctionsRecorder
   /**
    * @internal
    */
@@ -389,6 +391,17 @@ export class VitestModuleEvaluator implements ModuleEvaluator {
 
     if (this.compiledFunctionArgumentsValues) {
       argumentsValues.push(...this.compiledFunctionArgumentsValues)
+    }
+
+    const probed = this.options.executedFunctions?.probe(code, module.file)
+    if (probed) {
+      code = probed.code
+      argumentsList.push(probed.argumentName)
+      argumentsValues.push(probed.marks)
+      const sourceMap = (module.meta as VitestFetchResult | undefined)?.sourceMap
+      if (sourceMap) {
+        ;(module as EvaluatedModuleNode).map = probed.mapSourceMap(sourceMap)
+      }
     }
 
     span.setAttribute('vitest.module.arguments', argumentsList)

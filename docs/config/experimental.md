@@ -386,6 +386,46 @@ If [`isolate`](/config/isolate) is disabled, test files that run in the same wor
 If [`experimental.viteModuleRunner`](#experimental-vitemodulerunner) is disabled, Vitest records the imports with a resolve hook of [`module.registerHooks`](https://nodejs.org/api/module.html#moduleregisterhooksoptions). Node.js versions without it do not write records, so every test runs.
 :::
 
+## experimental.recordExecutedFunctions <Version type="experimental">5.2.0</Version> {#experimental-recordexecutedfunctions}
+
+- **Type:** `boolean`
+- **Default:** `false`
+
+Records the functions that every test runs and returns them from [`testCase.executedFunctions()`](/api/advanced/test-case#executedfunctions). Tools that select or skip tests after a change can compare these functions with the current code, for example, to rerun only the tests that ran a changed function.
+
+```ts [vitest.config.ts]
+import { defineConfig } from 'vitest/config'
+
+export default defineConfig({
+  test: {
+    experimental: {
+      recordExecutedFunctions: true,
+    },
+  },
+})
+```
+
+Vitest adds a probe to every function of every module that it evaluates. A test's record contains the functions that ran:
+
+- in the test and its `beforeEach`, `afterEach` and `aroundEach` hooks
+- in the callbacks and the `beforeAll`, `afterAll` and `aroundAll` hooks of its suites, but not of other suites
+- while its test file and [setup files](/config/setupfiles) were imported
+
+Each function is described by its `file`, its `declaration` and a `hash` of its code:
+
+- The declaration lists the enclosing classes and functions and the function itself, from the outermost, such as `class Store#0 > method get#0`. The number counts the earlier siblings with the same kind and name, so two functions with the same code have different declarations. The module scope has an empty declaration.
+- The hash covers the code of the function after Vite transformed it. The code of each nested function is replaced by its declaration, so a change inside a nested function changes only the nested function's hash.
+
+A function keeps the hash of the code it was created from. If a module is evaluated again with new code, functions created by the first evaluation still report the old hash.
+
+::: warning
+Functions are recorded in the order they run. Work that a test starts and does not wait for, and [concurrent](/api/test#test-concurrent) tests, can add functions to the record of another test.
+
+If [`isolate`](/config/isolate) is disabled, a module that a previous test file already evaluated is not evaluated again, so its module scope is not recorded for the next test file.
+
+Externalized modules have no probes, so their functions are not recorded. This option has no effect in browser mode or if [`experimental.viteModuleRunner`](#experimental-vitemodulerunner) is disabled, and it cannot be used with the `v8` [coverage provider](/config/coverage#coverage-provider).
+:::
+
 ## experimental.traceTimeline <Version type="experimental">5.1.0</Version> {#experimental-tracetimeline}
 
 - **Type:** `boolean`

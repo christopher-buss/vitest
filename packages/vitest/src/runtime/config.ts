@@ -178,6 +178,7 @@ export interface SerializedConfig {
     viteModuleRunner: boolean
     nodeLoader: boolean
     recordDependencies: boolean
+    recordExecutedFunctions: boolean
     traceTimeline: boolean
   }
   mergeReportsLabel: string | undefined

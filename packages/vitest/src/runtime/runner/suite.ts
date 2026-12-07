@@ -546,6 +546,7 @@ function createSuiteCollector(
 
     if (factory) {
       await runWithSuite(collector, () => factory(test))
+      suite.executedFunctions = runner?.takeExecutedFunctions?.()
     }
 
     const allChildren: Task[] = []

@@ -242,6 +242,11 @@ export interface TaskResult {
    */
   heap?: number
   /**
+   * The functions that ran while the task was running.
+   * @internal
+   */
+  executedFunctions?: ExecutedFunction[]
+  /**
    * State of related to this task hooks. Useful during reporting.
    */
   hooks?: Partial<Record<keyof SuiteHooks, TaskState>>
@@ -260,6 +265,23 @@ export interface TaskResult {
    * @internal
    */
   pending?: boolean
+}
+
+/**
+ * A function that ran while a task was running.
+ * @experimental
+ */
+export interface ExecutedFunction {
+  /** The file of the module that declares the function. */
+  file: string
+  /**
+   * The function's enclosing classes and functions and the function itself, as `kind name#ordinal`,
+   * joined by ` > `. The ordinal counts the siblings with the same kind and name.
+   * The module scope has an empty declaration.
+   */
+  declaration: string
+  /** A hash of the function's code. The code of nested functions is replaced by their declarations. */
+  hash: string
 }
 
 /** The time spent importing & executing a non-externalized file. */
@@ -354,6 +376,11 @@ export interface Suite extends TaskBase {
    * @internal
    */
   containsTest?: boolean
+  /**
+   * The functions that ran while the suite was collected.
+   * @internal
+   */
+  executedFunctions?: ExecutedFunction[]
 }
 
 export interface File extends Suite {
@@ -1825,6 +1852,11 @@ export interface VitestRunner {
    * setup and collect phases.
    */
   getModuleFetchDuration?: () => number
+  /**
+   * Returns the functions that ran since the previous call.
+   * @experimental
+   */
+  takeExecutedFunctions?: () => ExecutedFunction[] | undefined
   /**
    * Publicly available configuration.
    */

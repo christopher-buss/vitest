@@ -150,6 +150,8 @@ export function serializeConfig(project: TestProject): SerializedConfig {
       viteModuleRunner: config.experimental.viteModuleRunner ?? true,
       nodeLoader: config.experimental.nodeLoader ?? true,
       recordDependencies: !!globalConfig.experimental.recordDependencies && !!globalConfig.cache,
+      recordExecutedFunctions:
+        !!config.experimental.recordExecutedFunctions && !config.browser.enabled,
       // browser mode records its own trace through `browser.traceView`
       traceTimeline: !!config.experimental.traceTimeline && !config.browser.enabled,
     },

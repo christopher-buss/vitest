@@ -78,6 +78,7 @@ export { describe, it, suite, test } from '../runtime/runner/suite'
 export type {
   BaselineData,
   BrowserTraceArtifact,
+  ExecutedFunction,
   FailureScreenshotArtifact,
   ImportDuration,
   OnTestFailedHandler,

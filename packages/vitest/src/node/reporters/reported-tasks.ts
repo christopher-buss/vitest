@@ -1,6 +1,7 @@
 import type { SerializedError, TestError } from '@vitest/utils'
 import type { DevEnvironment } from 'vite'
 import type {
+  ExecutedFunction,
   ImportDuration,
   Task as RunnerTask,
   Test as RunnerTestCase,
@@ -255,6 +256,30 @@ export class TestCase extends ReportedTaskImplementation {
    */
   public benchmarks(): ReadonlyArray<TestBenchmark> {
     return [...this.task.benchmarks]
+  }
+
+  /**
+   * @experimental
+   *
+   * The functions that ran in the test and its hooks, in the callbacks and hooks of its suites,
+   * and while its module and setup files were imported. Only available if `experimental.recordExecutedFunctions` is enabled.
+   * The `afterAll` hooks of its suites are included once the module has finished.
+   */
+  public executedFunctions(): ReadonlyArray<ExecutedFunction> {
+    const functions = new Map<string, ExecutedFunction>()
+    const add = (list: ExecutedFunction[] | undefined) => {
+      for (const fn of list ?? []) {
+        functions.set(`${fn.file}\0${fn.declaration}\0${fn.hash}`, fn)
+      }
+    }
+    add(this.task.result?.executedFunctions)
+    let suite: RunnerTestSuite | undefined = this.task.suite ?? this.task.file
+    while (suite) {
+      add(suite.executedFunctions)
+      add(suite.result?.executedFunctions)
+      suite = suite.suite ?? (suite === suite.file ? undefined : suite.file)
+    }
+    return [...functions.values()]
   }
 
   /**
