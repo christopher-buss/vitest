@@ -399,6 +399,7 @@ export class VitestModuleEvaluator implements ModuleEvaluator {
         code,
         module.file,
         (module.meta as VitestFetchResult | undefined)?.sourceMap,
+        this.globalObject as typeof globalThis,
       )
       code = probed.code
       argumentsList.push(probed.argumentName)

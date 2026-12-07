@@ -6,7 +6,11 @@ import { DecodedMap } from '@vitest/utils/source-map'
 import { parse } from 'acorn'
 import { dirname, resolve } from 'pathe'
 
-const MARKS = '__vitest_executed_functions__'
+const MARKS = '__vitest_executed_functions_'
+const MARKS_IN_TEXT = /__vitest_executed_functions_(\d+)__\[/
+
+const probedModules: ProbedModule[] = []
+const recorderOfRealm = new WeakMap<object, ExecutedFunctionsRecorder>()
 
 interface Code {
   text: string
@@ -16,6 +20,7 @@ interface Code {
 interface DeclaredFunction {
   declaration: string
   start: number
+  bodyStart: number
   end: number
   children: DeclaredFunction[]
   code: Code
@@ -40,7 +45,12 @@ interface OriginalSource {
 }
 
 interface ProbedModule {
+  id: number
+  file: string
   code: string
+  source: string
+  edits: [position: number, text: string][]
+  functions: { start: number; end: number; slot: number }[]
   declarations: DeclaredFunction[]
   map: DecodedMap | undefined
 }
@@ -67,7 +77,12 @@ export class ExecutedFunctionsRecorder {
     code: string,
     file: string,
     sourceMap: string | undefined,
+    realm: typeof globalThis,
   ): Promise<ProbedEvaluation> {
+    if (!recorderOfRealm.has(realm.Function.prototype)) {
+      instrumentRealm(realm.Function.prototype)
+    }
+    recorderOfRealm.set(realm.Function.prototype, this)
     const key = `${file}\0${sourceMap}\0${code}`
     let probed = this.modules.get(key)
     if (!probed) {
@@ -77,7 +92,16 @@ export class ExecutedFunctionsRecorder {
     const module = await probed
     const marks = new Uint8Array(module.declarations.length)
     this.evaluations.push({ file, module, marks })
-    return { code: module.code, argumentName: MARKS, marks, map: module.map }
+    return { code: module.code, argumentName: marksName(module.id), marks, map: module.map }
+  }
+
+  public markRange(module: ProbedModule, start: number, end: number): void {
+    const evaluation = this.evaluations.findLast((other) => other.module === module)
+    for (const fn of module.functions) {
+      if (evaluation && fn.start >= start && fn.end <= end) {
+        evaluation.marks[fn.slot] = 1
+      }
+    }
   }
 
   public take(): ExecutedFunction[] {
@@ -115,16 +139,19 @@ export class ExecutedFunctionsRecorder {
         }
       })
     }
-    const edits: [position: number, text: string][] = [[0, `${mark(0)};`]]
-    evaluated.functions.forEach((fn, index) => {
+    const id = probedModules.length
+    const edits: [position: number, text: string][] = [[0, `${mark(id, 0)};`]]
+    const functions = evaluated.functions.map((fn, index) => {
       const slot = slots ? slots[index] : index + 1
-      const body = fn.node.body
-      if (body.type === 'BlockStatement') {
-        edits.push([body.start + 1, `${mark(slot)};`])
-      } else {
-        edits.push([body.start, `(${mark(slot)},`])
-        edits.push([body.end, ')'])
+      for (const expression of [...preBodyExpressions(fn.node.params), fn.node.body]) {
+        if (expression.type === 'BlockStatement') {
+          edits.push([expression.start + 1, `${mark(id, slot)};`])
+        } else {
+          edits.push([expression.start, `(${mark(id, slot)},`])
+          edits.push([expression.end, ')'])
+        }
       }
+      return { start: fn.node.start, end: fn.node.end, slot }
     })
     edits.sort((a, b) => a[0] - b[0])
     let probed = ''
@@ -134,11 +161,18 @@ export class ExecutedFunctionsRecorder {
       position = at
     }
     probed += code.slice(position)
-    return {
+    const module: ProbedModule = {
+      id,
+      file,
       code: probed,
+      source: code,
+      edits,
+      functions,
       declarations,
       map: map && shiftSourceMap(map, file, code, edits),
     }
+    probedModules.push(module)
+    return module
   }
 
   private async originalSource(map: any, file: string): Promise<OriginalSource | undefined> {
@@ -366,6 +400,7 @@ function declarationsOf(code: ParsedCode): DeclaredFunction[] {
   const moduleScope: DeclaredFunction = {
     declaration: '',
     start: 0,
+    bodyStart: 0,
     end: code.text.length,
     children: [],
     code,
@@ -375,6 +410,7 @@ function declarationsOf(code: ParsedCode): DeclaredFunction[] {
     const declared: DeclaredFunction = {
       declaration: fn.declaration,
       start: fn.node.start,
+      bodyStart: fn.node.body.start,
       end: fn.node.end,
       children: [],
       code,
@@ -386,8 +422,67 @@ function declarationsOf(code: ParsedCode): DeclaredFunction[] {
   return declarations
 }
 
-function mark(index: number) {
-  return `${MARKS}[${index}]=1`
+function marksName(module: number) {
+  return `${MARKS}${module}__`
+}
+
+function mark(module: number, index: number) {
+  return `${marksName(module)}[${index}]=1`
+}
+
+function preBodyExpressions(node: any): any[] {
+  if (Array.isArray(node)) {
+    return node.flatMap(preBodyExpressions)
+  }
+  switch (node?.type) {
+    case 'AssignmentPattern':
+      return [...preBodyExpressions(node.left), node.right]
+    case 'ArrayPattern':
+      return preBodyExpressions(node.elements)
+    case 'ObjectPattern':
+      return preBodyExpressions(node.properties)
+    case 'Property':
+      return [...(node.computed ? [node.key] : []), ...preBodyExpressions(node.value)]
+    case 'RestElement':
+      return preBodyExpressions(node.argument)
+    default:
+      return []
+  }
+}
+
+function instrumentRealm(prototype: typeof Function.prototype) {
+  const toString = prototype.toString
+  prototype.toString = {
+    toString(this: unknown) {
+      if (this === prototype.toString) {
+        return Reflect.apply(toString, toString, [])
+      }
+      return readAsText(Reflect.apply(toString, this, []), recorderOfRealm.get(prototype))
+    },
+  }.toString
+}
+
+function readAsText(text: string, recorder: ExecutedFunctionsRecorder | undefined): string {
+  const module = probedModules[Number(MARKS_IN_TEXT.exec(text)?.[1])]
+  const probedStart = module?.code.indexOf(text) ?? -1
+  if (probedStart === -1) {
+    return text
+  }
+  const start = sourceOffset(module, probedStart)
+  const end = sourceOffset(module, probedStart + text.length)
+  recorder?.markRange(module, start, end)
+  return module.source.slice(start, end)
+}
+
+function sourceOffset(module: ProbedModule, probedOffset: number): number {
+  let inserted = 0
+  for (const [position, text] of module.edits) {
+    if (position + inserted + text.length > probedOffset) {
+      break
+    }
+    inserted += text.length
+  }
+  return probedOffset - inserted
 }
 
 function isNode(value: unknown): value is { type: string } {
@@ -465,8 +560,8 @@ function isExportGetter(node: any, parent: any) {
 function hashFunction(fn: DeclaredFunction): string {
   const { text: source, comments } = fn.code
   const replacements: [start: number, end: number, text: string][] = [
-    ...fn.children.map(({ start, end, declaration }): [number, number, string] => [
-      start,
+    ...fn.children.map(({ bodyStart, end, declaration }): [number, number, string] => [
+      bodyStart,
       end,
       `\0${declaration}\0`,
     ]),

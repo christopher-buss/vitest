@@ -286,8 +286,11 @@ test('keys functions of a source-mapped module by their original source', async 
   })
 
   expect(stderr).toBe('')
-  expect(identities('sums', 'plain.ts').map((fn) => fn.replace(/ \w+$/, '')))
-    .toMatchInlineSnapshot(`
+  expect(
+    identities('sums', 'plain.ts')
+      .map((fn) => fn.replace(/ \w+$/, ''))
+      .sort(),
+  ).toMatchInlineSnapshot(`
     [
       "",
       "function sum#0",
@@ -625,4 +628,139 @@ test('records modules that cannot be instrumented as a whole', async () => {
       "setup.js ",
     ]
   `)
+})
+
+test('records which nested function is created at each position', async () => {
+  const result = await runWithExecutedFunctions({
+    'dep.ts': ts`
+      export const verdicts = [function yes() { return 1 }, function no() { return 0 }]
+      export const closures = []
+      { let n = 1; closures.push(() => n) }
+      { let n = 2; closures.push(() => -n) }
+    `,
+    'basic.test.ts': ts`
+      import { writeFileSync } from 'node:fs'
+      import { expect, test } from 'vitest'
+
+      const first = await import('./dep.ts')
+      writeFileSync(new URL('./dep.ts', import.meta.url), [
+        'export const verdicts = [function no() { return 0 }, function yes() { return 1 }]',
+        'export const closures = []',
+        '{ let n = 1; closures.push(() => -n) }',
+        '{ let n = 2; closures.push(() => n) }',
+      ].join('\n'))
+      const second = await import('./dep.ts?second')
+
+      test('calls the first of each', () => {
+        expect(first.verdicts[0]() + first.closures[0]()).toBe(2)
+        expect(second.verdicts[0]() + second.closures[0]()).toBe(-1)
+      })
+    `,
+  })
+
+  expect(result.stderr).toBe('')
+  const hashes = (declaration: string) =>
+    result.records['calls the first of each']
+      .filter((fn) => fn.file === '<root>/dep.ts' && fn.declaration === declaration)
+      .map((fn) => fn.hash)
+  expect(new Set(hashes('')).size).toBe(2)
+  expect(new Set(hashes('arrow #0')).size).toBe(2)
+})
+
+test('records a function whose parameters throw before its body', async () => {
+  const { stderr, declarations } = await runWithExecutedFunctions({
+    'dep.ts': ts`
+      export function fromDefault(value = fail()) { return value }
+      export function* fromGenerator(value = fail()) { yield value }
+      export function fromProperty({ value = fail() } = {}) { return value }
+      export function fromElement([value = fail()]) { return value }
+      export function fromKey({ [fail()]: value }) { return value }
+      export function fromRest(...[value = fail()]) { return value }
+      function fail() { throw new Error('missing') }
+    `,
+    'basic.test.ts': ts`
+      import { expect, test } from 'vitest'
+      import * as dep from './dep'
+
+      test('throws in the parameters', () => {
+        expect(() => dep.fromDefault()).toThrow('missing')
+        expect(() => dep.fromGenerator()).toThrow('missing')
+        expect(() => dep.fromProperty({})).toThrow('missing')
+        expect(() => dep.fromElement([])).toThrow('missing')
+        expect(() => dep.fromKey({})).toThrow('missing')
+        expect(() => dep.fromRest()).toThrow('missing')
+      })
+    `,
+  })
+
+  expect(stderr).toBe('')
+  expect(declarations('throws in the parameters', 'dep.ts')).toMatchInlineSnapshot(`
+    [
+      "dep.ts ",
+      "dep.ts function fail#0",
+      "dep.ts function fromDefault#0",
+      "dep.ts function fromElement#0",
+      "dep.ts function fromGenerator#0",
+      "dep.ts function fromKey#0",
+      "dep.ts function fromProperty#0",
+      "dep.ts function fromRest#0",
+    ]
+  `)
+})
+
+test('keeps the parameters of each nested function in the hash of the function that creates it', async () => {
+  const result = await runWithExecutedFunctions({
+    'dep.ts': ts`export function make() { return function ({ value }) { return value } }`,
+    'basic.test.ts': ts`
+      import { writeFileSync } from 'node:fs'
+      import { expect, test } from 'vitest'
+
+      const first = await import('./dep.ts')
+      writeFileSync(new URL('./dep.ts', import.meta.url), 'export function make() { return function (value, other) { return value } }')
+      const second = await import('./dep.ts?second')
+
+      test('reads the length of both', () => {
+        expect(first.make().length + second.make().length).toBe(3)
+        expect(() => first.make()(null)).toThrow()
+      })
+    `,
+  })
+
+  expect(result.stderr).toBe('')
+  const hashes = result.records['reads the length of both']
+    .filter((fn) => fn.declaration === 'function make#0')
+    .map((fn) => fn.hash)
+  expect(new Set(hashes).size).toBe(2)
+})
+
+test.for(['forks', 'vmThreads'] as const)('records a function read as text in %s', async (pool) => {
+  const { stderr, declarations } = await runWithExecutedFunctions(
+    {
+      'dep.ts': ts`
+          export function shown(value = 1) { return () => value }
+          export function hidden() { return 2 }
+        `,
+      'basic.test.ts': ts`
+          import { expect, test } from 'vitest'
+          import { shown } from './dep'
+
+          test('reads a function as text', () => {
+            expect(String(shown)).not.toContain('__vitest')
+            expect(String(Math.max)).toContain('[native code]')
+            expect(Function.prototype.toString.toString()).toContain('[native code]')
+            expect(shown.toString()).toMatch(/^function shown\(value = 1\) {\s+return \(\) => value;?\s+}$/)
+          })
+        `,
+    },
+    { pool },
+  )
+
+  expect(stderr).toBe('')
+  expect(declarations('reads a function as text', 'dep.ts')).toMatchInlineSnapshot(`
+      [
+        "dep.ts ",
+        "dep.ts function shown#0",
+        "dep.ts function shown#0 > arrow #0",
+      ]
+    `)
 })
