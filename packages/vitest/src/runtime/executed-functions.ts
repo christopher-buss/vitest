@@ -27,7 +27,7 @@ interface Evaluation {
   marks: Uint8Array
 }
 
-export interface ProbedEvaluation {
+interface ProbedEvaluation {
   code: string
   argumentName: string
   marks: Uint8Array
@@ -49,12 +49,11 @@ export class ExecutedFunctionsRecorder {
     }
     const marks = new Uint8Array(module.functions.length)
     this.evaluations.push({ file, module, marks })
-    const insertions = module.insertions
     return {
       code: module.code,
       argumentName: MARKS,
       marks,
-      mapSourceMap: (sourceMap) => shiftSourceMap(sourceMap, file, code, insertions),
+      mapSourceMap: (sourceMap) => shiftSourceMap(sourceMap, file, code, module.insertions),
     }
   }
 
