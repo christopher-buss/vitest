@@ -244,10 +244,11 @@ function instrumented(
   header: string,
   counter: string,
   includeContent = true,
+  counterAt = original.indexOf('{') + 1,
 ) {
   const code = new MagicString(original)
   code.prepend(header)
-  code.appendLeft(original.indexOf('{') + 1, counter)
+  code.appendLeft(counterAt, counter)
   const map = code.generateMap({ source: file, includeContent, hires: true })
   return `${code.toString()}\n//# sourceMappingURL=${map.toUrl()}`
 }
@@ -1016,6 +1017,8 @@ test('matches a decorated method to its original method', async () => {
         box,
         `function count(id: string) { return id }\n`,
         `count('1');`,
+        true,
+        box.indexOf('return by'),
       ),
       'basic.test.ts': ts`
         import { expect, test } from 'vitest'
